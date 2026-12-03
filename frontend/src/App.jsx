@@ -26,10 +26,11 @@ export default function App() {
     }
 
     try {
-      const result = await getNetworkHealth();
-      setNetworkHealth(result);
+      const health = await getNetworkHealth();
+      setNetworkHealth(health);
     } catch {
-      // API failure means the health data is unavailable, not that Wi-Fi is off.
+      // An API error means health data is unavailable; it does not prove
+      // that the computer is offline.
       setNetworkHealth(null);
     } finally {
       setNetworkHealthLoading(false);
@@ -40,12 +41,12 @@ export default function App() {
     refreshHealth();
   }, [refreshHealth]);
 
-  async function handleAnalyze(url, options) {
+  async function handleAnalyze(url, options = {}) {
     setLoading(true);
     setActiveView("dashboard");
 
     try {
-      const result = await diagnoseUrl(url, options);
+      const result = await diagnoseUrl(url, options, history);
 
       if (result.error && !result.networkHealth) {
         setHistory((items) => [{
@@ -55,8 +56,8 @@ export default function App() {
           rootCauses: [{
             issue: "Diagnosis service error",
             evidence: result.error,
-            explanation: "The backend did not return diagnostic measurements.",
-            nextStep: "Check the backend terminal and retry the request."
+            explanation: "The backend did not return a diagnosis.",
+            nextStep: "Check the backend terminal and try again."
           }]
         }, ...items]);
       } else {

@@ -1,5 +1,6 @@
 const { runDiagnosis } = require("../services/diagnosisService");
-const { runNetworkHealthCheck } = require("../services/networkHealthService");
+const { analyzeDiagnosis } = require("../services/intelligenceService");
+const { maxHistoryRecords } = require("../services/intelligenceConfig");
 
 function getHealth(_req, res) {
   res.json({
@@ -11,8 +12,9 @@ function getHealth(_req, res) {
 
 async function getNetworkHealth(_req, res) {
   try {
-    const networkHealth = await runNetworkHealthCheck();
-    return res.json(networkHealth);
+    const { runNetworkHealthCheck } = require("../services/networkHealthService");
+    const result = await runNetworkHealthCheck();
+    return res.json(result);
   } catch (error) {
     console.error("Network health check failed:", error.message);
 
@@ -20,20 +22,14 @@ async function getNetworkHealth(_req, res) {
       status: "Inconclusive",
       hasActiveInterface: false,
       interfaces: [],
-      defaultGateway: {
-        address: null,
-        error: "Gateway information is unavailable."
-      },
-      gatewayCheck: {
-        checked: false,
-        reachable: null,
-        error: "Gateway reachability is unavailable."
-      },
+      defaultGateway: { address: null, error: "Gateway information unavailable." },
+      gatewayCheck: { checked: false, reachable: null, error: "Gateway check unavailable." },
       dnsConnectivity: {
         ok: false,
-        hostname: "example.com",
+        addresses: [],
         durationMs: null,
-        error: "DNS connectivity check failed."
+        errorCode: "HEALTH_CHECK_FAILED",
+        error: "DNS health check unavailable."
       },
       internetConnectivity: {
         available: false,
@@ -42,33 +38,59 @@ async function getNetworkHealth(_req, res) {
         checks: []
       },
       remoteDiagnosisReliable: false,
-      note: "Network health could not be determined. Remote checks should be treated as inconclusive."
+      note: "Network health could not be determined."
     });
   }
 }
 
 async function postDiagnosis(req, res) {
-  const { url, pingCount, maxHops } = req.body || {};
+  const { url, pingCount, maxHops, previousDiagnoses } = req.body || {};
 
   if (typeof url !== "string" || !url.trim()) {
-    return res.status(400).json({
-      error: "Provide a URL as a non-empty string."
-    });
+    return res.status(400).json({ error: "Provide a URL as a non-empty string." });
   }
 
   try {
-    const result = await runDiagnosis(url.trim(), {
+    const diagnosis = await runDiagnosis(url.trim(), {
       pingCount: Number(pingCount),
       maxHops: Number(maxHops)
     });
 
-    return res.json(result);
-  } catch (error) {
-    // Avoid returning internal stack traces or network configuration.
-    console.error("Diagnosis orchestration failed:", error.message);
+    const history = Array.isArray(previousDiagnoses)
+      ? previousDiagnoses.slice(0, maxHistoryRecords)
+      : [];
 
+    try {
+      diagnosis.intelligence = analyzeDiagnosis(diagnosis, history);
+    } catch (error) {
+      // A failure in intelligence analysis must not discard Phase 2 results.
+      console.error("Intelligence analysis failed:", error.message);
+      diagnosis.intelligence = {
+        generatedAt: new Date().toISOString(),
+        assessment: "Intelligence analysis unavailable",
+        metrics: {},
+        bottlenecks: [],
+        anomalies: [],
+        networkPath: {
+          destinationIp: null,
+          respondingHopCount: 0,
+          timedOutHopCount: 0,
+          observations: []
+        },
+        comparison: {
+          comparedWithTimestamp: null,
+          recordsConsidered: 0,
+          metrics: []
+        },
+        error: "The diagnosis completed, but its intelligence analysis failed."
+      };
+    }
+
+    return res.json(diagnosis);
+  } catch (error) {
+    console.error("Diagnosis orchestration failed:", error.message);
     return res.status(500).json({
-      error: "The diagnosis could not be completed. Check the backend terminal for details."
+      error: "The diagnosis could not be completed. Check the backend logs."
     });
   }
 }

@@ -16,17 +16,65 @@ export async function getNetworkHealth() {
   return response.data;
 }
 
-export async function diagnoseUrl(url, options = {}) {
+function compactHistoryRecord(record) {
+  return {
+    targetUrl: record.targetUrl,
+    checkedAt: record.checkedAt || record.timestamp || null,
+    dns: {
+      durationMs: record.dns?.durationMs ?? null
+    },
+    tcp: {
+      durationMs: record.tcp?.durationMs ?? null
+    },
+    tls: {
+      applicable: record.tls?.applicable,
+      durationMs: record.tls?.durationMs ?? null
+    },
+    http: {
+      dnsDurationMs: record.http?.dnsDurationMs ?? null,
+      tcpConnectionMs: record.http?.tcpConnectionMs ?? null,
+      tlsHandshakeMs: record.http?.tlsHandshakeMs ?? null,
+      ttfbMs: record.http?.ttfbMs ?? null,
+      totalDurationMs: record.http?.totalDurationMs ?? null
+    },
+    ping: {
+      averageRttMs: record.ping?.averageRttMs ?? null,
+      packetLossPercent: record.ping?.packetLossPercent ?? null
+    },
+    traceroute: {
+      targetIp: record.traceroute?.targetIp ?? null,
+      hops: Array.isArray(record.traceroute?.hops)
+        ? record.traceroute.hops.slice(0, 30).map((hop) => ({
+            hop: hop.hop,
+            timeout: hop.timeout === true,
+            responseTimeMs: hop.responseTimeMs ?? null
+          }))
+        : []
+    }
+  };
+}
+
+export async function diagnoseUrl(url, options = {}, previousDiagnoses = []) {
   try {
+    const history = Array.isArray(previousDiagnoses)
+      ? previousDiagnoses.slice(0, 50).map(compactHistoryRecord)
+      : [];
+
     const response = await api.post("/diagnose", {
       url,
       pingCount: options.pingCount ?? 4,
-      maxHops: options.maxHops ?? 12
+      maxHops: options.maxHops ?? 12,
+      previousDiagnoses: history
     });
 
     return response.data;
   } catch (error) {
     if (error.response?.data) return error.response.data;
-    throw new Error(error.message || "Could not connect to the diagnosis service.");
+
+    throw new Error(
+      error.code === "ECONNABORTED"
+        ? "The diagnosis service request timed out."
+        : error.message || "Could not connect to the diagnosis service."
+    );
   }
 }
