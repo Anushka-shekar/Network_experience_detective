@@ -1,13 +1,17 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { analyzeDiagnosis } = require("../services/intelligenceService");
+const {
+  analyzeDiagnosis,
+  calculateJitter,
+  readMetrics
+} = require("../services/intelligenceService");
 
-// SYNTHETIC TEST FIXTURE — used only to verify deterministic intelligence rules.
+// SYNTHETIC TEST FIXTURE — only for deterministic rule testing.
 function fixture(overrides = {}) {
   return {
     targetUrl: "https://example.test/api",
     checkedAt: "2026-01-01T00:00:00.000Z",
-    dns: { success: true, durationMs: 30, addresses: [{ address: "203.0.113.8", family: 4 }] },
+    dns: { success: true, durationMs: 30 },
     tcp: { success: true, durationMs: 45 },
     tls: { success: true, applicable: true, durationMs: 60 },
     http: {
@@ -21,113 +25,169 @@ function fixture(overrides = {}) {
     },
     ping: {
       success: true,
-      averageRttMs: 25,
+      rttsMs: [20, 24, 22, 26],
+      averageRttMs: 23,
       packetLossPercent: 0
     },
     traceroute: {
       targetIp: "203.0.113.8",
       hops: [
-        { hop: 1, timeout: false, responseTimeMs: 2 },
-        { hop: 2, timeout: false, responseTimeMs: 10 }
+        { hop: 1, ipAddress: "192.0.2.1", timeout: false, responseTimeMs: 2 },
+        { hop: 2, ipAddress: "192.0.2.2", timeout: false, responseTimeMs: 10 },
+        { hop: 3, ipAddress: "203.0.113.8", timeout: false, responseTimeMs: 25 }
       ]
     },
     ...overrides
   };
 }
 
-test("healthy measurements do not create bottleneck findings", () => {
+test("healthy synthetic measurements do not exceed configured thresholds", () => {
   const result = analyzeDiagnosis(fixture(), []);
 
-  assert.equal(result.assessment, "No configured bottleneck thresholds exceeded");
+  assert.equal(result.assessment, "No configured bottleneck threshold exceeded");
   assert.equal(result.bottlenecks.length, 0);
   assert.equal(result.anomalies.length, 0);
 });
 
-test("high DNS duration is tied to its measured evidence", () => {
+test("high DNS and TTFB are both identified from their measured values", () => {
+  const diagnosis = fixture({
+    dns: { success: true, durationMs: 220 },
+    http: {
+      success: true,
+      statusCode: 200,
+      dnsDurationMs: 220,
+      tcpConnectionMs: 40,
+      tlsHandshakeMs: 50,
+      ttfbMs: 800,
+      totalDurationMs: 1000
+    }
+  });
+
+  const result = analyzeDiagnosis(diagnosis, []);
+
+  assert.ok(result.bottlenecks.some((item) => item.category === "dnsMs"));
+  assert.ok(result.bottlenecks.some((item) => item.category === "ttfbMs"));
+  assert.ok(result.rootCauses.some((item) => item.category === "possible_server_response_delay"));
+});
+
+test("jitter uses consecutive actual RTT measurements", () => {
+  assert.equal(calculateJitter([10, 20, 15]), 7.5);
+  assert.equal(calculateJitter([10]), null);
+  assert.equal(calculateJitter(null), null);
+});
+
+test("packet loss and jitter findings use supplied ping values", () => {
   const result = analyzeDiagnosis(
-    fixture({ dns: { success: true, durationMs: 900 } }),
+    fixture({
+      ping: {
+        rttsMs: [10, 60, 15, 80],
+        averageRttMs: 41.25,
+        packetLossPercent: 5
+      }
+    }),
     []
   );
 
-  assert.ok(result.bottlenecks.some((item) => item.metric === "dnsMs"));
-  assert.match(
-    result.bottlenecks.find((item) => item.metric === "dnsMs").evidence,
-    /900ms/
-  );
+  assert.ok(result.bottlenecks.some((item) => item.category === "packetLossPercent"));
+  assert.ok(result.bottlenecks.some((item) => item.category === "jitterMs"));
 });
 
-test("packet loss is detected from the supplied measurement", () => {
-  const result = analyzeDiagnosis(
-    fixture({ ping: { averageRttMs: 40, packetLossPercent: 25 } }),
-    []
-  );
-
-  assert.ok(result.bottlenecks.some((item) => item.metric === "packetLossPercent"));
-});
-
-test("traceroute timeouts are observations, not confirmed route failures", () => {
+test("intermediate timeouts are observations and not a confirmed failure", () => {
   const result = analyzeDiagnosis(
     fixture({
       traceroute: {
         targetIp: "203.0.113.8",
         hops: [
-          { hop: 1, timeout: true, responseTimeMs: null },
-          { hop: 2, timeout: true, responseTimeMs: null }
+          { hop: 1, ipAddress: "192.0.2.1", timeout: false, responseTimeMs: 3 },
+          { hop: 2, ipAddress: null, timeout: true, responseTimeMs: null },
+          { hop: 3, ipAddress: "203.0.113.8", timeout: false, responseTimeMs: 25 }
         ]
       }
     }),
     []
   );
 
-  assert.equal(result.networkPath.timedOutHopCount, 2);
-  assert.ok(result.networkPath.observations.some((item) => item.type === "inconclusive"));
+  assert.equal(result.networkPath.respondingHopCount, 2);
+  assert.equal(result.networkPath.timedOutHopCount, 1);
+  assert.equal(result.networkPath.destinationResponded, true);
+  assert.ok(result.networkPath.observations.some((item) => item.type === "intermediate_timeouts"));
 });
 
-test("missing measurements remain unavailable and are not treated as zero", () => {
+test("destination not observed is not asserted to be unreachable", () => {
   const result = analyzeDiagnosis(
     fixture({
-      dns: { success: false, durationMs: null },
-      tcp: { success: false, durationMs: null },
-      tls: { applicable: false },
-      http: { ttfbMs: null, totalDurationMs: null },
-      ping: { averageRttMs: null, packetLossPercent: null },
-      traceroute: { hops: [] }
+      traceroute: {
+        targetIp: "203.0.113.8",
+        hops: [{ hop: 1, ipAddress: "192.0.2.1", timeout: false, responseTimeMs: 4 }]
+      }
     }),
     []
   );
 
-  assert.equal(result.metrics.dnsMs, null);
-  assert.equal(result.metrics.tcpMs, null);
-  assert.equal(result.metrics.ttfbMs, null);
-  assert.equal(result.metrics.packetLossPercent, null);
-  assert.equal(result.assessment, "Insufficient measurements");
+  assert.equal(result.networkPath.destinationResponded, false);
+  assert.ok(result.networkPath.observations.some((item) =>
+    item.evidence.includes("does not prove the destination is unreachable")
+  ));
 });
 
-test("same-target history produces an actual measurement comparison", () => {
+test("missing measurements remain null and are excluded from bottleneck checks", () => {
+  const diagnosis = fixture({
+    dns: { success: false, durationMs: null },
+    tcp: { success: false, durationMs: null },
+    tls: { applicable: false },
+    http: { statusCode: null, ttfbMs: null, totalDurationMs: null },
+    ping: { averageRttMs: null, packetLossPercent: null, rttsMs: [] },
+    traceroute: { hops: [] }
+  });
+
+  const metrics = readMetrics(diagnosis);
+  const result = analyzeDiagnosis(diagnosis, []);
+
+  assert.equal(metrics.dnsMs, null);
+  assert.equal(metrics.tcpMs, null);
+  assert.equal(metrics.tlsMs, null);
+  assert.equal(metrics.ttfbMs, null);
+  assert.equal(metrics.jitterMs, null);
+  assert.equal(result.assessment, "Insufficient measurement data");
+});
+
+test("historical comparison uses same-target actual records", () => {
   const previous = fixture({
     checkedAt: "2025-12-31T23:00:00.000Z",
     dns: { success: true, durationMs: 100 },
-    http: { ttfbMs: 300, totalDurationMs: 900 }
+    http: { statusCode: 200, ttfbMs: 300, totalDurationMs: 900 }
   });
 
-  const result = analyzeDiagnosis(
-    fixture({
-      dns: { success: true, durationMs: 50 },
-      http: { ttfbMs: 200, totalDurationMs: 500 }
-    }),
-    [previous]
-  );
+  const current = fixture({
+    dns: { success: true, durationMs: 50 },
+    http: { statusCode: 200, ttfbMs: 200, totalDurationMs: 500 }
+  });
 
-  const dnsComparison = result.comparison.metrics.find((item) => item.metric === "dnsMs");
-  assert.equal(dnsComparison.assessment, "improved");
-  assert.equal(dnsComparison.previous, 100);
-  assert.equal(dnsComparison.current, 50);
+  const result = analyzeDiagnosis(current, [previous]);
+  const dnsChange = result.comparison.metrics.find((item) => item.metric === "dnsMs");
+
+  assert.equal(dnsChange.assessment, "improved");
+  assert.equal(dnsChange.previous, 100);
+  assert.equal(dnsChange.current, 50);
+  assert.equal(result.trend.length, 2);
 });
 
-test("history from a different URL is not used for comparison", () => {
-  const otherTarget = fixture({ targetUrl: "https://different.test/" });
-  const result = analyzeDiagnosis(fixture(), [otherTarget]);
+test("different target history is excluded", () => {
+  const result = analyzeDiagnosis(
+    fixture(),
+    [fixture({ targetUrl: "https://other.example.test/" })]
+  );
 
-  assert.equal(result.comparison.recordsConsidered, 0);
+  assert.equal(result.comparison.recordsCompared, 0);
   assert.equal(result.comparison.metrics.length, 0);
+  assert.equal(result.trend.length, 1);
+});
+
+test("HTTP 3xx is not classified as a server error", () => {
+  const result = analyzeDiagnosis(
+    fixture({ http: { statusCode: 301, ttfbMs: 90, totalDurationMs: 200 } }),
+    []
+  );
+
+  assert.ok(!result.bottlenecks.some((item) => item.category === "http_server_error"));
 });

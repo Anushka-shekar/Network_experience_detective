@@ -13,11 +13,9 @@ function getHealth(_req, res) {
 async function getNetworkHealth(_req, res) {
   try {
     const { runNetworkHealthCheck } = require("../services/networkHealthService");
-    const result = await runNetworkHealthCheck();
-    return res.json(result);
+    return res.json(await runNetworkHealthCheck());
   } catch (error) {
     console.error("Network health check failed:", error.message);
-
     return res.status(200).json({
       status: "Inconclusive",
       hasActiveInterface: false,
@@ -63,7 +61,7 @@ async function postDiagnosis(req, res) {
     try {
       diagnosis.intelligence = analyzeDiagnosis(diagnosis, history);
     } catch (error) {
-      // A failure in intelligence analysis must not discard Phase 2 results.
+      // Preserve the Phase 2 measurements if analysis encounters bad history data.
       console.error("Intelligence analysis failed:", error.message);
       diagnosis.intelligence = {
         generatedAt: new Date().toISOString(),
@@ -72,17 +70,21 @@ async function postDiagnosis(req, res) {
         bottlenecks: [],
         anomalies: [],
         networkPath: {
-          destinationIp: null,
+          destinationIp: diagnosis?.traceroute?.targetIp || null,
+          destinationResponded: false,
           respondingHopCount: 0,
           timedOutHopCount: 0,
           observations: []
         },
+        rootCauses: [],
         comparison: {
+          recordsCompared: 0,
           comparedWithTimestamp: null,
-          recordsConsidered: 0,
           metrics: []
         },
-        error: "The diagnosis completed, but its intelligence analysis failed."
+        trend: [],
+        notes: [],
+        error: "The diagnosis completed, but intelligence analysis failed."
       };
     }
 
@@ -95,8 +97,4 @@ async function postDiagnosis(req, res) {
   }
 }
 
-module.exports = {
-  getHealth,
-  getNetworkHealth,
-  postDiagnosis
-};
+module.exports = { getHealth, getNetworkHealth, postDiagnosis };
