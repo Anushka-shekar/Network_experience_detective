@@ -9,16 +9,18 @@ const { checkTls } = require("./tlsService");
 const { measureHttp } = require("./httpTimingService");
 
 function unavailable(error) {
-  return { available: false, success: false, error };
+  // A skipped check has no success measurement; it is not a failed measurement.
+  return { available: false, success: null, error };
 }
 
 function classify({ networkHealth, dns, ping, traceroute, tcp, tls, http }) {
   const findings = [];
-  const steps = [];
 
   if (!networkHealth.remoteDiagnosisReliable) {
     findings.push({
-      issue: networkHealth.status === "Local network problem" ? "Local connectivity problem" : "Internet connectivity problem",
+      issue: networkHealth.status === "Local network problem"
+        ? "Local connectivity problem"
+        : "Internet connectivity problem",
       evidence: networkHealth.note,
       explanation: "External connectivity checks failed before the target was evaluated.",
       nextStep: "Check Wi-Fi or Ethernet, the default gateway, and whether a VPN or firewall is blocking connectivity."
@@ -26,14 +28,14 @@ function classify({ networkHealth, dns, ping, traceroute, tcp, tls, http }) {
     return findings;
   }
 
-  if (!dns?.success) {
+  if (dns?.success === false && dns?.available !== false) {
     findings.push({
       issue: "DNS resolution failure",
-      evidence: dns?.error || "No address was resolved for the target.",
+      evidence: `${dns?.errorCode || "DNS_ERROR"}: ${dns?.error || "No address was resolved for the target."}`,
       explanation: "The target hostname could not be resolved while general connectivity checks succeeded.",
       nextStep: "Check the configured DNS resolver and try resolving the hostname with another trusted resolver."
     });
-  } else if (dns.durationMs > 500) {
+  } else if (dns?.durationMs > 500) {
     findings.push({
       issue: "High DNS lookup latency",
       evidence: `The target lookup took ${dns.durationMs} ms.`,
@@ -42,7 +44,7 @@ function classify({ networkHealth, dns, ping, traceroute, tcp, tls, http }) {
     });
   }
 
-  if (tcp && !tcp.success) {
+  if (tcp?.success === false && tcp?.available !== false) {
     findings.push({
       issue: "TCP connection failure",
       evidence: tcp.error,
@@ -51,7 +53,12 @@ function classify({ networkHealth, dns, ping, traceroute, tcp, tls, http }) {
     });
   }
 
-  if (tls && !tls.success) {
+  if (
+    tls?.success === false &&
+    tls?.available !== false &&
+    tls.failureStage !== "tcp" &&
+    tcp?.success !== false
+  ) {
     findings.push({
       issue: "TLS handshake failure",
       evidence: tls.error,
@@ -69,19 +76,48 @@ function classify({ networkHealth, dns, ping, traceroute, tcp, tls, http }) {
     });
   }
 
-  if (http?.statusCode && http.statusCode >= 500) {
+  if (Number.isInteger(http?.statusCode) && http.statusCode >= 500) {
     findings.push({
       issue: "Possible destination server problem",
       evidence: `The target returned HTTP ${http.statusCode}.`,
       explanation: "The server or an upstream service returned a server-error response.",
       nextStep: "Check the target service's health and server-side logs."
     });
-  } else if (http?.success && http.totalDurationMs > 2000) {
+  } else if (Number.isInteger(http?.statusCode) && http.statusCode >= 400) {
+    findings.push({
+      issue: "HTTP client error response",
+      evidence: `The target returned HTTP ${http.statusCode}.`,
+      explanation: "A 4xx status is an HTTP response from the server, not a DNS, TCP, or TLS connection failure.",
+      nextStep: "Check the requested path, method, and any required authentication."
+    });
+  } else if (Number.isInteger(http?.statusCode) && http.statusCode >= 300) {
+    findings.push({
+      issue: "HTTP redirect response",
+      evidence: `The target returned HTTP ${http.statusCode}.`,
+      explanation: "A 3xx status is a valid HTTP redirect response and confirms that an HTTP server responded.",
+      nextStep: "Check the Location header and confirm that the redirect destination is expected."
+    });
+  } else if (
+    Number.isInteger(http?.statusCode) &&
+    http.statusCode >= 200 &&
+    http.statusCode < 300 &&
+    http.totalDurationMs > 2000
+  ) {
     findings.push({
       issue: "High HTTP response time",
       evidence: `The total request duration was ${http.totalDurationMs} ms.`,
       explanation: "The request exceeded the 2000 ms initial diagnostic threshold; this timing includes network and server work.",
       nextStep: "Compare repeated requests and inspect server processing time and upstream dependencies."
+    });
+  } else if (
+    http?.statusCode == null &&
+    /timeout|timed out|ECONNABORTED|ETIMEDOUT/i.test(`${http?.errorCode || ""} ${http?.error || ""}`)
+  ) {
+    findings.push({
+      issue: "HTTP request timeout",
+      evidence: `${http.errorCode ? `${http.errorCode}: ` : ""}${http.error || "The HTTP request timed out before a response was received."}`,
+      explanation: "No HTTP response status arrived before the request timeout. This does not by itself identify whether the delay was in the network or destination server.",
+      nextStep: "Retry the request and compare the TCP, TLS, TTFB, and total request measurements."
     });
   }
 
@@ -137,7 +173,9 @@ async function runDiagnosis(inputUrl, options = {}) {
       ping: unavailable(message),
       traceroute: unavailable(message),
       tcp: unavailable(message),
-      tls: validated.url.protocol === "https:" ? unavailable(message) : { available: true, applicable: false },
+      tls: validated.url.protocol === "https:"
+        ? unavailable(message)
+        : { available: true, applicable: false },
       http: unavailable(message),
       rootCauses: classify({
         networkHealth,
@@ -168,7 +206,9 @@ async function runDiagnosis(inputUrl, options = {}) {
       ping: failed,
       traceroute: failed,
       tcp: failed,
-      tls: validated.url.protocol === "https:" ? failed : { available: true, applicable: false },
+      tls: validated.url.protocol === "https:"
+        ? failed
+        : { available: true, applicable: false },
       http,
       rootCauses: classify({ networkHealth, dns: dnsResult, http })
     };
@@ -181,23 +221,33 @@ async function runDiagnosis(inputUrl, options = {}) {
     safeTarget = await resolvePublicTarget(hostname);
   } catch (error) {
     const blocked = unavailable(error.message);
+    const blockedDns = {
+      ...dnsResult,
+      success: false,
+      errorCode: error.code || dnsResult.errorCode || "EPRIVATEADDR",
+      error: error.message
+    };
+
     return {
       targetUrl: validated.url.href,
       checkedAt,
       networkHealth,
       skipped: false,
-      dns: { ...dnsResult, success: false, error: error.message },
+      dns: blockedDns,
       ping: blocked,
       traceroute: blocked,
       tcp: blocked,
-      tls: validated.url.protocol === "https:" ? blocked : { available: true, applicable: false },
+      tls: validated.url.protocol === "https:"
+        ? blocked
+        : { available: true, applicable: false },
       http: blocked,
-      rootCauses: classify({ networkHealth, dns: { success: false, error: error.message } })
+      rootCauses: classify({ networkHealth, dns: blockedDns })
     };
   }
 
   const target = safeTarget.selected;
-  const port = Number(validated.url.port) || (validated.url.protocol === "https:" ? 443 : 80);
+  const port = Number(validated.url.port) ||
+    (validated.url.protocol === "https:" ? 443 : 80);
 
   const results = await Promise.allSettled([
     pingTarget(target.address, options.pingCount),
@@ -225,14 +275,27 @@ async function runDiagnosis(inputUrl, options = {}) {
   const tls = unpack(3, "TLS");
   const http = unpack(4, "HTTP");
 
-  const rootCauses = classify({ networkHealth, dns: dnsResult, ping, traceroute, tcp, tls, http });
+  const rootCauses = classify({
+    networkHealth,
+    dns: dnsResult,
+    ping,
+    traceroute,
+    tcp,
+    tls,
+    http
+  });
 
   return {
     targetUrl: validated.url.href,
     checkedAt,
     skipped: false,
     networkHealth,
-    dns: { ...dnsResult, hostname, ipv4: dnsResult.ipv4, ipv6: dnsResult.ipv6 },
+    dns: {
+      ...dnsResult,
+      hostname,
+      ipv4: dnsResult.ipv4,
+      ipv6: dnsResult.ipv6
+    },
     ping: { ...ping, targetIp: target.address },
     traceroute: { ...traceroute, targetIp: target.address },
     tcp,

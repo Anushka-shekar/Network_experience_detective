@@ -21,7 +21,8 @@ function normalizedTarget(value) {
     const url = new URL(value);
     url.hash = "";
     const path = url.pathname.replace(/\/+$/, "") || "/";
-    return `${url.protocol}//${url.host}${path}${url.search}`.toLowerCase();
+    // Hosts are case-insensitive; URL paths and query strings may not be.
+    return `${url.protocol.toLowerCase()}//${url.host.toLowerCase()}${path}${url.search}`;
   } catch {
     return value.trim().toLowerCase();
   }
@@ -137,32 +138,7 @@ function createBottlenecks(diagnosis, metrics) {
     });
   }
 
-  const status = metrics.httpStatus;
-  if (status !== null && status >= 500) {
-    findings.push({
-      category: "http_server_error",
-      issue: "HTTP server error response",
-      measuredValue: status,
-      unit: "status",
-      threshold: 500,
-      severity: "High",
-      evidence: `The target returned HTTP ${status}.`,
-      explanation: "A 5xx response indicates a server or upstream error response; it does not by itself identify which server component failed."
-    });
-  } else if (status !== null && status >= 400) {
-    findings.push({
-      category: "http_client_error",
-      issue: "HTTP client error response",
-      measuredValue: status,
-      unit: "status",
-      threshold: 400,
-      severity: "Low",
-      evidence: `The target returned HTTP ${status}.`,
-      explanation: "A 4xx response is an HTTP response from the target and is not a DNS or TCP connection failure."
-    });
-  }
-  // 3xx redirects are responses, not server errors.
-
+  // HTTP response classes are reported as root causes, not performance bottlenecks.
   const dnsMs = metrics.dnsMs;
   const tcpMs = metrics.tcpMs;
   const tlsMs = metrics.tlsMs;
@@ -380,7 +356,7 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
     });
   }
 
-  if (diagnosis?.dns?.success === false) {
+  if (diagnosis?.dns?.success === false && diagnosis?.dns?.available !== false) {
     causes.push({
       category: "dns_failure",
       issue: "DNS resolution failure",
@@ -391,7 +367,7 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
     });
   }
 
-  if (diagnosis?.tcp?.success === false) {
+  if (diagnosis?.tcp?.success === false && diagnosis?.tcp?.available !== false) {
     causes.push({
       category: "tcp_failure",
       issue: diagnosis.tcp.failureType === "timeout" ? "TCP connection timeout" : "TCP connection failure",
@@ -404,6 +380,7 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
 
   if (
     diagnosis?.tls?.success === false &&
+    diagnosis?.tls?.available !== false &&
     diagnosis?.tls?.failureStage !== "tcp" &&
     diagnosis?.tcp?.success !== false
   ) {
@@ -435,6 +412,15 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       evidence: `The target returned HTTP ${status}.`,
       explanation: "A 4xx status is an HTTP response and is not a DNS, TCP, or TLS connection failure.",
       nextStep: "Check the requested path, method, and any required authentication."
+    });
+  } else if (status !== null && status >= 300) {
+    causes.push({
+      category: "http_redirect",
+      issue: "HTTP redirect response",
+      severity: "Low",
+      evidence: `The target returned HTTP ${status}.`,
+      explanation: "A 3xx status is an HTTP response instructing the client to use or consider another resource. It confirms that an HTTP server responded; it is not a network connection failure.",
+      nextStep: "Check the Location header and confirm whether the redirect destination is expected."
     });
   }
 
@@ -516,13 +502,21 @@ function analyzeDiagnosis(diagnosis, history = []) {
     .filter((value) => value !== null)
     .length;
 
-  const assessment = measurementCount === 0
-    ? "Insufficient measurement data"
-    : rootCauses.some((cause) => cause.severity === "High")
-      ? "Significant issue detected"
-      : bottlenecks.length || anomalies.length
-        ? "Potential performance issue detected"
-        : "No configured bottleneck threshold exceeded";
+  const assessment = rootCauses.some((cause) => cause.category === "dns_failure")
+    ? "DNS resolution issue detected"
+    : rootCauses.some((cause) => ["tcp_failure", "tls_failure", "internet_connectivity"].includes(cause.category))
+      ? "Connectivity issue detected"
+      : rootCauses.some((cause) => cause.category === "http_server_error")
+        ? "HTTP server issue detected"
+        : rootCauses.some((cause) => cause.category === "http_client_error" || cause.category === "http_redirect")
+          ? "HTTP response requires attention"
+          : rootCauses.some((cause) => cause.severity === "High")
+            ? "Significant issue detected"
+            : bottlenecks.length || anomalies.length
+              ? "Potential performance issue detected"
+              : measurementCount === 0
+                ? "Insufficient measurement data"
+                : "No configured bottleneck threshold exceeded";
 
   const previous = priorDiagnoses[0] || null;
 
@@ -539,10 +533,7 @@ function analyzeDiagnosis(diagnosis, history = []) {
     comparison: {
       recordsCompared: priorDiagnoses.length,
       comparedWithTimestamp: previous?.checkedAt || previous?.timestamp || null,
-      metrics: compareWithPrevious(
-        metrics,
-        previous ? readMetrics(previous) : null
-      )
+      metrics: compareWithPrevious(metrics, previous)
     },
     trend: buildTrend(diagnosis, priorDiagnoses),
     notes: [

@@ -26,11 +26,8 @@ export default function App() {
     }
 
     try {
-      const health = await getNetworkHealth();
-      setNetworkHealth(health);
+      setNetworkHealth(await getNetworkHealth());
     } catch {
-      // An API error means health data is unavailable; it does not prove
-      // that the computer is offline.
       setNetworkHealth(null);
     } finally {
       setNetworkHealthLoading(false);
@@ -46,6 +43,7 @@ export default function App() {
     setActiveView("dashboard");
 
     try {
+      // The current history excludes the diagnosis being requested.
       const result = await diagnoseUrl(url, options, history);
 
       if (result.error && !result.networkHealth) {
@@ -56,8 +54,8 @@ export default function App() {
           rootCauses: [{
             issue: "Diagnosis service error",
             evidence: result.error,
-            explanation: "The backend did not return a diagnosis.",
-            nextStep: "Check the backend terminal and try again."
+            explanation: "The backend did not return measurement data.",
+            nextStep: "Check the backend terminal and retry."
           }]
         }, ...items]);
       } else {
@@ -74,7 +72,7 @@ export default function App() {
         rootCauses: [{
           issue: "Diagnosis service unavailable",
           evidence: error.message,
-          explanation: "The frontend could not reach the backend.",
+          explanation: "The browser could not reach the backend API.",
           nextStep: "Check that the backend is running and verify the API base URL."
         }]
       }, ...items]);
@@ -92,7 +90,6 @@ export default function App() {
       }, 0);
       return;
     }
-
     setActiveView(view);
   }
 

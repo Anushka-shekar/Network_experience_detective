@@ -2,8 +2,7 @@ import {
   Activity,
   CheckCircle2,
   Clock3,
-  Gauge,
-  Server
+  Gauge
 } from "lucide-react";
 import {
   CartesianGrid,
@@ -21,7 +20,6 @@ import NetworkIntelligence from "../components/NetworkIntelligence";
 
 function formatTime(timestamp) {
   if (!timestamp) return "—";
-
   const date = new Date(timestamp);
   return Number.isNaN(date.getTime())
     ? "—"
@@ -41,9 +39,8 @@ function HistoryPanel({ history }) {
   return (
     <div className="divide-y divide-line">
       {history.slice(0, 10).map((item, index) => {
-        const firstFinding =
-          item.intelligence?.bottlenecks?.[0]?.issue ||
-          item.intelligence?.anomalies?.[0]?.issue ||
+        const cause =
+          item.intelligence?.rootCauses?.[0]?.issue ||
           item.rootCauses?.[0]?.issue ||
           "No leading issue identified";
 
@@ -58,7 +55,7 @@ function HistoryPanel({ history }) {
                 {formatTime(item.checkedAt || item.timestamp)} · HTTP {item.http?.statusCode ?? "—"} ·{" "}
                 {item.http?.totalDurationMs == null ? "duration unavailable" : `${item.http.totalDurationMs} ms`}
               </p>
-              <p className="mt-1 truncate text-[10px] text-slate-400">{firstFinding}</p>
+              <p className="mt-1 truncate text-[10px] text-slate-400">{cause}</p>
             </div>
           </div>
         );
@@ -67,39 +64,71 @@ function HistoryPanel({ history }) {
   );
 }
 
-function TimingChart({ history }) {
-  const data = history
-    .slice(0, 10)
+function normalizeTarget(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    url.hash = "";
+    url.protocol = url.protocol.toLowerCase();
+    url.hostname = url.hostname.toLowerCase();
+    return url.href.replace(/\/$/, "");
+  } catch {
+    return String(value).trim();
+  }
+}
+
+function PerformanceTrend({ history, targetUrl }) {
+  const target = normalizeTarget(targetUrl);
+  const sameTargetHistory = target
+    ? history.filter((item) => normalizeTarget(item.targetUrl) === target)
+    : [];
+
+  const data = [...sameTargetHistory]
+    .slice(0, 12)
     .reverse()
     .map((item, index) => ({
-      label: formatTime(item.checkedAt || item.timestamp) || String(index + 1),
-      dns: item.http?.dnsDurationMs ?? item.dns?.durationMs ?? null,
-      tcp: item.http?.tcpConnectionMs ?? item.tcp?.durationMs ?? null,
-      tls: item.http?.tlsHandshakeMs ?? item.tls?.durationMs ?? null,
-      ttfb: item.http?.ttfbMs ?? null,
-      total: item.http?.totalDurationMs ?? null
+      label: item.checkedAt || item.timestamp || `Diagnosis ${index + 1}`,
+      dnsMs: item.intelligence?.metrics?.dnsMs ?? item.dns?.durationMs ?? item.http?.dnsDurationMs ?? null,
+      tcpMs: item.intelligence?.metrics?.tcpMs ?? item.tcp?.durationMs ?? item.http?.tcpConnectionMs ?? null,
+      tlsMs: item.intelligence?.metrics?.tlsMs ?? item.tls?.durationMs ?? item.http?.tlsHandshakeMs ?? null,
+      ttfbMs: item.intelligence?.metrics?.ttfbMs ?? item.http?.ttfbMs ?? null,
+      totalHttpMs: item.intelligence?.metrics?.totalHttpMs ?? item.http?.totalDurationMs ?? null
     }))
-    .filter((item) => item.total !== null);
+    .filter((item) =>
+      item.totalHttpMs !== null || item.dnsMs !== null || item.tcpMs !== null
+    );
+
+  const hasData = data.some((row) =>
+    ["dnsMs", "tcpMs", "tlsMs", "ttfbMs", "totalHttpMs"].some(
+      (key) => typeof row[key] === "number" && Number.isFinite(row[key])
+    )
+  );
 
   return (
     <section className="panel overflow-hidden">
       <div className="px-5 pt-5">
-        <p className="text-sm font-semibold text-white">Network timing visualization</p>
+        <p className="text-sm font-semibold text-white">Network performance trend</p>
         <p className="mt-1 text-xs text-muted">
-          Actual measurements only. Timing phases can overlap and should not be summed.
+          {targetUrl ? `Same-target history: ${targetUrl}. ` : "Run a diagnosis to select a target. "}
+          Actual measurements only; missing values remain gaps and timings can overlap.
         </p>
       </div>
-
       <div className="h-[230px] px-2 pb-3 pt-5">
-        {!data.length ? (
+        {!hasData ? (
           <div className="flex h-full items-center justify-center text-xs text-muted">
-            Run a diagnosis with available timing measurements to populate this chart.
+            More diagnoses with available measurements are needed for a trend.
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={data} margin={{ top: 5, right: 18, left: 0, bottom: 0 }}>
               <CartesianGrid stroke="#222c40" strokeDasharray="3 5" vertical={false} />
-              <XAxis dataKey="label" tick={{ fill: "#8490a6", fontSize: 10 }} axisLine={false} tickLine={false} />
+              <XAxis
+                dataKey="label"
+                tick={{ fill: "#8490a6", fontSize: 9 }}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={(_value, index) => `#${index + 1}`}
+              />
               <YAxis tick={{ fill: "#8490a6", fontSize: 10 }} axisLine={false} tickLine={false} />
               <Tooltip
                 contentStyle={{
@@ -107,26 +136,19 @@ function TimingChart({ history }) {
                   border: "1px solid #303b50",
                   borderRadius: 9,
                   color: "#edf1f8",
-                  fontSize: 11
+                  fontSize: 10
                 }}
-                formatter={(value, name) => [`${value} ms`, name]}
+                formatter={(value, name) => [value == null ? "Unavailable" : `${value} ms`, name]}
+                labelFormatter={(label) => label}
               />
-              <Line dataKey="dns" name="DNS" stroke="#72e0c0" connectNulls dot={false} />
-              <Line dataKey="tcp" name="TCP" stroke="#60a5fa" connectNulls dot={false} />
-              <Line dataKey="tls" name="TLS" stroke="#c084fc" connectNulls dot={false} />
-              <Line dataKey="ttfb" name="TTFB" stroke="#fbbf24" connectNulls dot={false} />
-              <Line dataKey="total" name="Total" stroke="#fb7185" strokeWidth={2} connectNulls dot />
+              <Line dataKey="dnsMs" name="DNS" stroke="#72e0c0" connectNulls={false} dot={false} />
+              <Line dataKey="tcpMs" name="TCP" stroke="#60a5fa" connectNulls={false} dot={false} />
+              <Line dataKey="tlsMs" name="TLS" stroke="#c084fc" connectNulls={false} dot={false} />
+              <Line dataKey="ttfbMs" name="TTFB" stroke="#fbbf24" connectNulls={false} dot={false} />
+              <Line dataKey="totalHttpMs" name="Total HTTP" stroke="#fb7185" strokeWidth={2} connectNulls={false} dot />
             </LineChart>
           </ResponsiveContainer>
         )}
-      </div>
-
-      <div className="flex flex-wrap gap-3 px-5 pb-4 text-[10px] text-muted">
-        <span className="text-[#72e0c0]">● DNS</span>
-        <span className="text-[#60a5fa]">● TCP</span>
-        <span className="text-[#c084fc]">● TLS</span>
-        <span className="text-[#fbbf24]">● TTFB</span>
-        <span className="text-[#fb7185]">● Total</span>
       </div>
     </section>
   );
@@ -144,7 +166,7 @@ export default function Dashboard({
   onNavigate,
   onRetryHealth
 }) {
-  const successCount = history.filter((item) => item.http?.success).length;
+  const successfulCount = history.filter((item) => item.http?.success).length;
   const latestDuration = latestResult?.http?.totalDurationMs;
 
   const title = activeView === "history"
@@ -200,7 +222,7 @@ export default function Dashboard({
             />
             <MetricCard
               label="Successful HTTP responses"
-              value={history.length ? `${successCount} / ${history.length}` : "—"}
+              value={history.length ? `${successfulCount} / ${history.length}` : "—"}
               detail="HTTP status in the 2xx range"
               icon={CheckCircle2}
               accent="violet"
@@ -212,7 +234,7 @@ export default function Dashboard({
               <div className="border-b border-line px-5 py-4">
                 <p className="text-sm font-semibold text-white">Session history</p>
                 <p className="mt-1 text-xs text-muted">
-                  History is held in memory and clears when this page is reloaded.
+                  History remains in this browser session and clears on reload.
                 </p>
               </div>
               <HistoryPanel history={history} />
@@ -221,9 +243,8 @@ export default function Dashboard({
             <section className="panel p-5">
               <p className="text-sm font-semibold text-white">Intelligence thresholds</p>
               <p className="mt-2 text-xs leading-relaxed text-muted">
-                Backend thresholds can be configured with the NED_THRESHOLD_* and
-                NED_ANOMALY_* environment variables. Missing measurements are not
-                treated as zero.
+                Configure backend thresholds with NED_THRESHOLD_* and NED_ANOMALY_* environment variables.
+                Missing measurements are excluded rather than treated as zero.
               </p>
             </section>
           ) : (
@@ -236,18 +257,14 @@ export default function Dashboard({
               )}
 
               <NetworkIntelligence intelligence={latestResult?.intelligence} />
-
               <DiagnosisResult result={latestResult} />
-
-              <TimingChart history={history} />
+              <PerformanceTrend history={history} targetUrl={latestResult?.targetUrl} />
 
               <section className="panel overflow-hidden">
                 <div className="flex items-center justify-between border-b border-line px-5 py-4">
                   <div>
                     <p className="text-sm font-semibold text-white">Latest diagnosis</p>
-                    <p className="mt-1 text-xs text-muted">
-                      Recent results from this browser session
-                    </p>
+                    <p className="mt-1 text-xs text-muted">Recent results from this session</p>
                   </div>
                   <button
                     type="button"
@@ -263,15 +280,13 @@ export default function Dashboard({
           )}
 
           {!backendOnline && (
-            <p className="text-[10px] text-muted" role="status">
-              The backend health check is unavailable. Network measurements may be unavailable; this does not by itself mean the device is offline.
+            <p role="status" className="text-[10px] text-muted">
+              Backend health is unavailable. This alone does not mean the device is offline.
             </p>
           )}
 
           {networkHealthLoading && !networkHealth && (
-            <p className="text-[10px] text-muted" role="status">
-              Loading network health…
-            </p>
+            <p role="status" className="text-[10px] text-muted">Loading network health…</p>
           )}
         </div>
       </div>

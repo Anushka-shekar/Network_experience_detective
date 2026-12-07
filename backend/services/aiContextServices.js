@@ -1,0 +1,140 @@
+const { readMetrics } = require("./intelligenceService");
+
+const MAX_CAUSES = 12;
+const MAX_ANOMALIES = 12;
+const MAX_PATH_OBSERVATIONS = 20;
+
+function cleanText(value, maxLength = 500) {
+  if (typeof value !== "string") return null;
+
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+function safeTarget(value) {
+  if (typeof value !== "string") return null;
+
+  try {
+    const url = new URL(value);
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return `${url.protocol}//${url.host}${url.pathname}`.slice(0, 300);
+  } catch {
+    return null;
+  }
+}
+
+function safeCauses(items) {
+  if (!Array.isArray(items)) return [];
+
+  return items.slice(0, MAX_CAUSES).map((item, index) => ({
+    id: cleanText(item?.category, 100) || `cause_${index + 1}`,
+    issue: cleanText(item?.issue, 160),
+    severity: cleanText(item?.severity, 30),
+    evidence: cleanText(item?.evidence, 400),
+    explanation: cleanText(item?.explanation, 400),
+    nextStep: cleanText(item?.nextStep, 300)
+  }));
+}
+
+function createDiagnosisContext(diagnosis) {
+  if (!diagnosis || typeof diagnosis !== "object") {
+    return {
+      hasDiagnosis: false,
+      target: null,
+      measurements: {},
+      http: {},
+      deterministicFindings: [],
+      anomalies: [],
+      path: { destinationIp: null, observations: [] },
+      comparisons: [],
+      recommendations: []
+    };
+  }
+
+  const metrics = diagnosis.intelligence?.metrics || readMetrics(diagnosis);
+  const causes = safeCauses(
+    diagnosis.intelligence?.rootCauses || diagnosis.rootCauses
+  );
+  const bottlenecks = safeCauses(diagnosis.intelligence?.bottlenecks);
+  const anomalies = safeCauses(diagnosis.intelligence?.anomalies);
+
+  const pathObservations = Array.isArray(diagnosis.intelligence?.networkPath?.observations)
+    ? diagnosis.intelligence.networkPath.observations
+        .slice(0, MAX_PATH_OBSERVATIONS)
+        .map((item) => ({
+          type: cleanText(item?.type, 80),
+          evidence: cleanText(item?.evidence, 350),
+          explanation: cleanText(item?.explanation, 350)
+        }))
+    : [];
+
+  const comparisons = Array.isArray(diagnosis.intelligence?.comparison?.metrics)
+    ? diagnosis.intelligence.comparison.metrics.slice(0, 12).map((item) => ({
+        label: cleanText(item?.label, 80),
+        previous: numericOrNull(item?.previous),
+        current: numericOrNull(item?.current),
+        change: numericOrNull(item?.change),
+        percentChange: numericOrNull(item?.percentChange),
+        assessment: cleanText(item?.assessment, 30),
+        unit: cleanText(item?.unit, 20)
+      }))
+    : [];
+
+  return {
+    hasDiagnosis: true,
+    target: safeTarget(diagnosis.targetUrl),
+    measurements: {
+      dnsMs: numericOrNull(metrics.dnsMs),
+      tcpMs: numericOrNull(metrics.tcpMs),
+      tlsMs: numericOrNull(metrics.tlsMs),
+      ttfbMs: numericOrNull(metrics.ttfbMs),
+      totalHttpMs: numericOrNull(metrics.totalHttpMs),
+      averageRttMs: numericOrNull(metrics.averageRttMs),
+      jitterMs: numericOrNull(metrics.jitterMs),
+      packetLossPercent: numericOrNull(metrics.packetLossPercent)
+    },
+    http: {
+      statusCode: Number.isInteger(diagnosis.http?.statusCode)
+        ? diagnosis.http.statusCode
+        : Number.isInteger(metrics.httpStatus)
+          ? metrics.httpStatus
+          : null,
+      errorCode: cleanText(diagnosis.http?.errorCode, 80),
+      error: cleanText(diagnosis.http?.error, 300)
+    },
+    deterministicFindings: [...causes, ...bottlenecks].slice(0, MAX_CAUSES),
+    anomalies,
+    path: {
+      destinationIp: cleanText(diagnosis.intelligence?.networkPath?.destinationIp, 80),
+      destinationResponded:
+        typeof diagnosis.intelligence?.networkPath?.destinationResponded === "boolean"
+          ? diagnosis.intelligence.networkPath.destinationResponded
+          : null,
+      respondingHopCount: numericOrNull(
+        diagnosis.intelligence?.networkPath?.respondingHopCount
+      ),
+      timedOutHopCount: numericOrNull(
+        diagnosis.intelligence?.networkPath?.timedOutHopCount
+      ),
+      observations: pathObservations
+    },
+    comparisons,
+    recommendations: []
+  };
+}
+
+function numericOrNull(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+module.exports = {
+  cleanText,
+  createDiagnosisContext,
+  safeTarget
+};

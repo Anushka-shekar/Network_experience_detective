@@ -1,12 +1,12 @@
 require("dotenv").config();
-
+const aiRoutes = require("./routes/aiRoutes");
 const cors = require("cors");
 const express = require("express");
 const apiRoutes = require("./routes/apiRoutes");
 
 const app = express();
 const port = Number(process.env.PORT) || 5000;
-
+app.use("/api/ai", express.json({ limit: "1mb" }), aiRoutes);
 const configuredOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:5173")
   .split(",")
   .map((origin) => origin.trim())
@@ -33,7 +33,7 @@ app.use(
 
 app.use(express.json({ limit: "10kb" }));
 app.use("/api", apiRoutes);
-
+app.use("/ai", aiRoutes);
 app.use((error, _req, res, _next) => {
   console.error("Unhandled server error:", error.message);
   res.status(500).json({

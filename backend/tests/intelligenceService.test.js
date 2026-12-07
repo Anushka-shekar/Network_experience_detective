@@ -49,7 +49,7 @@ test("healthy synthetic measurements do not exceed configured thresholds", () =>
   assert.equal(result.anomalies.length, 0);
 });
 
-test("high DNS and TTFB are both identified from their measured values", () => {
+test("high DNS and TTFB measurements are identified without blaming the server for TTFB", () => {
   const diagnosis = fixture({
     dns: { success: true, durationMs: 220 },
     http: {
@@ -67,7 +67,7 @@ test("high DNS and TTFB are both identified from their measured values", () => {
 
   assert.ok(result.bottlenecks.some((item) => item.category === "dnsMs"));
   assert.ok(result.bottlenecks.some((item) => item.category === "ttfbMs"));
-  assert.ok(result.rootCauses.some((item) => item.category === "possible_server_response_delay"));
+  assert.ok(!result.rootCauses.some((item) => item.category === "possible_server_response_delay"));
 });
 
 test("jitter uses consecutive actual RTT measurements", () => {
@@ -133,8 +133,8 @@ test("destination not observed is not asserted to be unreachable", () => {
 test("missing measurements remain null and are excluded from bottleneck checks", () => {
   const diagnosis = fixture({
     dns: { success: false, durationMs: null },
-    tcp: { success: false, durationMs: null },
-    tls: { applicable: false },
+    tcp: { available: false, success: null, durationMs: null },
+    tls: { available: false, applicable: false, success: null },
     http: { statusCode: null, ttfbMs: null, totalDurationMs: null },
     ping: { averageRttMs: null, packetLossPercent: null, rttsMs: [] },
     traceroute: { hops: [] }
@@ -148,7 +148,11 @@ test("missing measurements remain null and are excluded from bottleneck checks",
   assert.equal(metrics.tlsMs, null);
   assert.equal(metrics.ttfbMs, null);
   assert.equal(metrics.jitterMs, null);
-  assert.equal(result.assessment, "Insufficient measurement data");
+  assert.equal(result.assessment, "DNS resolution issue detected");
+  assert.ok(result.rootCauses.some((item) => item.category === "dns_failure"));
+  assert.ok(!result.rootCauses.some((item) =>
+    item.category === "tcp_failure" || item.category === "tls_failure"
+  ));
 });
 
 test("historical comparison uses same-target actual records", () => {
@@ -183,11 +187,53 @@ test("different target history is excluded", () => {
   assert.equal(result.trend.length, 1);
 });
 
-test("HTTP 3xx is not classified as a server error", () => {
+test("HTTP 3xx is identified as a redirect, not a network or server failure", () => {
   const result = analyzeDiagnosis(
     fixture({ http: { statusCode: 301, ttfbMs: 90, totalDurationMs: 200 } }),
     []
   );
 
   assert.ok(!result.bottlenecks.some((item) => item.category === "http_server_error"));
+  assert.ok(result.rootCauses.some((item) => item.category === "http_redirect"));
+  assert.ok(!result.rootCauses.some((item) =>
+    ["tcp_failure", "tls_failure"].includes(item.category)
+  ));
+});
+
+test("HTTP 404 is a client response and not a network connection failure", () => {
+  const result = analyzeDiagnosis(
+    fixture({ http: { statusCode: 404, ttfbMs: 90, totalDurationMs: 200 } }),
+    []
+  );
+
+  assert.ok(result.rootCauses.some((item) => item.category === "http_client_error"));
+  assert.ok(!result.rootCauses.some((item) =>
+    ["dns_failure", "tcp_failure", "tls_failure"].includes(item.category)
+  ));
+  assert.equal(result.assessment, "HTTP response requires attention");
+});
+
+test("a failed DNS measurement overrides an otherwise empty threshold assessment", () => {
+  const result = analyzeDiagnosis(
+    fixture({
+      dns: {
+        success: false,
+        available: true,
+        errorCode: "ENOTFOUND",
+        error: "getaddrinfo ENOTFOUND unknown.invalid",
+        durationMs: 10
+      },
+      tcp: { available: false, success: null },
+      tls: { available: false, success: null },
+      http: { statusCode: null, ttfbMs: null, totalDurationMs: null },
+      ping: { averageRttMs: null, packetLossPercent: null, rttsMs: [] }
+    }),
+    []
+  );
+
+  assert.equal(result.assessment, "DNS resolution issue detected");
+  assert.equal(result.rootCauses.filter((item) => item.category === "dns_failure").length, 1);
+  assert.ok(!result.rootCauses.some((item) =>
+    ["tcp_failure", "tls_failure"].includes(item.category)
+  ));
 });

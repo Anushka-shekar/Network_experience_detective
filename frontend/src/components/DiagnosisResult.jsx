@@ -37,7 +37,39 @@ export default function DiagnosisResult({ result }) {
   const tcp = result.tcp || {};
   const tls = result.tls || {};
   const health = result.networkHealth || {};
-  const healthyRequest = http.success === true;
+
+  const statusCode = Number.isInteger(http.statusCode) ? http.statusCode : null;
+  const httpClass = statusCode === null ? null : Math.floor(statusCode / 100);
+
+  const responseLabel = httpClass === 2
+    ? "Successful HTTP response"
+    : httpClass === 3
+      ? "HTTP redirect response"
+      : httpClass === 4
+        ? "HTTP client error"
+        : httpClass === 5
+          ? "HTTP server error"
+          : result.skipped
+            ? "Remote checks skipped"
+            : dns.success === false
+              ? "DNS resolution error"
+              : tcp.success === false
+                ? "TCP connection error"
+                : tls.success === false
+                  ? "TLS handshake error"
+                  : /timeout|timed out/i.test(http.error || "")
+                    ? "HTTP request timeout"
+                    : "No HTTP response";
+
+  const statusExplanation = httpClass === 2
+    ? "The server returned a successful 2xx response."
+    : httpClass === 3
+      ? "The server returned a 3xx redirect. This is an HTTP response, not a connection failure."
+      : httpClass === 4
+        ? "The server returned a 4xx client error. DNS, TCP, and HTTP connectivity may still be working."
+        : httpClass === 5
+          ? "The server returned a 5xx server error after receiving the request."
+          : http.error || dns.error || tcp.error || tls.error || "No HTTP status was received.";
 
   return (
     <div className="space-y-5">
@@ -48,12 +80,14 @@ export default function DiagnosisResult({ result }) {
             <p className="mt-1 break-all font-mono-ui text-[11px] text-muted">{result.targetUrl}</p>
           </div>
           <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
-            healthyRequest
+            httpClass === 2
               ? "border-accent/20 bg-accent/10 text-accent"
               : "border-rose-400/20 bg-rose-400/10 text-rose-300"
           }`}>
-            {healthyRequest ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
-            {result.skipped ? "Remote checks skipped" : healthyRequest ? "HTTP successful" : "HTTP failed"}
+            {httpClass === 2 || httpClass === 3 || httpClass === 4 || httpClass === 5
+              ? <CheckCircle2 size={13} />
+              : <XCircle size={13} />}
+            {responseLabel}
           </span>
         </div>
 
@@ -61,7 +95,7 @@ export default function DiagnosisResult({ result }) {
           <div className="border-b border-line p-5 sm:border-b-0 sm:border-r">
             <p className="text-[11px] uppercase tracking-wider text-muted">HTTP status</p>
             <p className="mt-2 text-xl font-semibold text-white">{http.statusCode ?? "—"}</p>
-            <p className="mt-1 text-[11px] text-muted">{http.error || "Target response status"}</p>
+            <p className="mt-1 text-[11px] text-muted">{statusExplanation}</p>
           </div>
           <div className="border-b border-line p-5 sm:border-b-0 sm:border-r">
             <p className="text-[11px] uppercase tracking-wider text-muted">TTFB</p>
@@ -118,7 +152,9 @@ export default function DiagnosisResult({ result }) {
           <div className="rounded-lg border border-line p-3">
             <p className="text-[10px] uppercase text-muted">DNS connectivity</p>
             <p className="mt-2 text-xs text-slate-200">
-              {health.dnsConnectivity?.ok ? `${health.dnsConnectivity.durationMs} ms` : health.dnsConnectivity?.error || "Unavailable"}
+              {health.dnsConnectivity?.ok
+                ? `${health.dnsConnectivity.durationMs} ms`
+                : health.dnsConnectivity?.error || "Unavailable"}
             </p>
           </div>
         </div>
@@ -132,7 +168,17 @@ export default function DiagnosisResult({ result }) {
       <section className="panel p-5">
         <p className="mb-4 text-sm font-semibold text-white">Connection analysis</p>
         <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
-          <div><p className="text-[10px] text-muted">DNS lookup</p><Value value={dns.durationMs} suffix=" ms" /></div>
+          <div>
+            <p className="text-[10px] text-muted">DNS lookup</p>
+            <Value value={dns.durationMs} suffix=" ms" />
+            <p className="mt-1 break-words text-[10px] text-muted">
+              {dns.success === true
+                ? "Resolved"
+                : dns.success === false
+                  ? `${dns.errorCode || "DNS error"}: ${dns.error || "Lookup failed"}`
+                  : "Unavailable"}
+            </p>
+          </div>
           <div><p className="text-[10px] text-muted">IPv4</p><Value value={dns.ipv4?.join(", ") || null} /></div>
           <div><p className="text-[10px] text-muted">IPv6</p><Value value={dns.ipv6?.join(", ") || null} /></div>
           <div><p className="text-[10px] text-muted">TCP connection</p><Value value={tcp.durationMs ?? http.tcpConnectionMs} suffix=" ms" /></div>
@@ -155,19 +201,28 @@ export default function DiagnosisResult({ result }) {
           <div><p className="text-[10px] text-muted">Packet loss</p><Value value={ping.packetLossPercent} suffix="%" /></div>
         </div>
         <p className="mt-3 text-[10px] text-muted">
-          {ping.error || (ping.failedProbes != null ? `${ping.failedProbes} of ${ping.probesSent} probes failed.` : "Ping unavailable. ICMP failure alone does not mean internet is disconnected.")}
+          {ping.error || (ping.failedProbes != null
+            ? `${ping.failedProbes} of ${ping.probesSent} probes failed.`
+            : "Ping unavailable. ICMP failure alone does not mean internet is disconnected.")}
         </p>
       </section>
 
       <section className="panel overflow-hidden">
         <div className="border-b border-line px-5 py-4">
           <p className="text-sm font-semibold text-white">Traceroute hops</p>
-          <p className="mt-1 text-[10px] text-muted">{result.traceroute?.error || "Timeouts may indicate filtered probes, not necessarily a broken route."}</p>
+          <p className="mt-1 text-[10px] text-muted">
+            {result.traceroute?.error || "Timeouts may indicate filtered probes, not necessarily a broken route."}
+          </p>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[520px] text-left text-xs">
             <thead className="text-[10px] uppercase text-muted">
-              <tr><th className="px-5 py-3">Hop</th><th className="px-5 py-3">IP address</th><th className="px-5 py-3">Response</th><th className="px-5 py-3">Status</th></tr>
+              <tr>
+                <th className="px-5 py-3">Hop</th>
+                <th className="px-5 py-3">IP address</th>
+                <th className="px-5 py-3">Response</th>
+                <th className="px-5 py-3">Status</th>
+              </tr>
             </thead>
             <tbody className="divide-y divide-line">
               {result.traceroute?.hops?.length ? result.traceroute.hops.map((hop) => (

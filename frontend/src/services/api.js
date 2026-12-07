@@ -20,17 +20,14 @@ function compactHistoryRecord(record) {
   return {
     targetUrl: record.targetUrl,
     checkedAt: record.checkedAt || record.timestamp || null,
-    dns: {
-      durationMs: record.dns?.durationMs ?? null
-    },
-    tcp: {
-      durationMs: record.tcp?.durationMs ?? null
-    },
+    dns: { durationMs: record.dns?.durationMs ?? null },
+    tcp: { durationMs: record.tcp?.durationMs ?? null },
     tls: {
       applicable: record.tls?.applicable,
       durationMs: record.tls?.durationMs ?? null
     },
     http: {
+      statusCode: record.http?.statusCode ?? null,
       dnsDurationMs: record.http?.dnsDurationMs ?? null,
       tcpConnectionMs: record.http?.tcpConnectionMs ?? null,
       tlsHandshakeMs: record.http?.tlsHandshakeMs ?? null,
@@ -38,6 +35,7 @@ function compactHistoryRecord(record) {
       totalDurationMs: record.http?.totalDurationMs ?? null
     },
     ping: {
+      rttsMs: Array.isArray(record.ping?.rttsMs) ? record.ping.rttsMs : [],
       averageRttMs: record.ping?.averageRttMs ?? null,
       packetLossPercent: record.ping?.packetLossPercent ?? null
     },
@@ -46,6 +44,7 @@ function compactHistoryRecord(record) {
       hops: Array.isArray(record.traceroute?.hops)
         ? record.traceroute.hops.slice(0, 30).map((hop) => ({
             hop: hop.hop,
+            ipAddress: hop.ipAddress ?? null,
             timeout: hop.timeout === true,
             responseTimeMs: hop.responseTimeMs ?? null
           }))
