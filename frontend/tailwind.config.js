@@ -7,14 +7,17 @@ export default {
         sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"]
       },
       colors: {
-        canvas: "#0b1020",
-        panel: "#11182a",
-        line: "#222c40",
-        muted: "#8490a6",
-        accent: "#72e0c0"
+        canvas: "var(--bg-canvas)",
+        panel: "var(--bg-panel)",
+        elevated: "var(--bg-elevated)",
+        line: "var(--border-line)",
+        muted: "var(--text-muted)",
+        ink: "var(--text-primary)",
+        subtle: "var(--text-secondary)",
+        accent: "var(--accent)"
       },
       boxShadow: {
-        glow: "0 0 28px rgba(114, 224, 192, 0.12)"
+        glow: "0 0 24px var(--accent-glow)"
       }
     }
   },

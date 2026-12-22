@@ -1,7 +1,6 @@
 const { readMetrics } = require("./intelligenceService");
 
 const MAX_CAUSES = 12;
-const MAX_ANOMALIES = 12;
 const MAX_PATH_OBSERVATIONS = 20;
 
 function cleanText(value, maxLength = 500) {
@@ -29,6 +28,10 @@ function safeTarget(value) {
   }
 }
 
+function numericOrNull(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 function safeCauses(items) {
   if (!Array.isArray(items)) return [];
 
@@ -36,6 +39,7 @@ function safeCauses(items) {
     id: cleanText(item?.category, 100) || `cause_${index + 1}`,
     issue: cleanText(item?.issue, 160),
     severity: cleanText(item?.severity, 30),
+    confidence: cleanText(item?.confidence, 30),
     evidence: cleanText(item?.evidence, 400),
     explanation: cleanText(item?.explanation, 400),
     nextStep: cleanText(item?.nextStep, 300)
@@ -49,6 +53,11 @@ function createDiagnosisContext(diagnosis) {
       target: null,
       measurements: {},
       http: {},
+      cdnCache: null,
+      protocols: null,
+      coldWarmHttp: null,
+      coldWarmDns: null,
+      perspective: null,
       deterministicFindings: [],
       anomalies: [],
       path: { destinationIp: null, observations: [] },
@@ -89,11 +98,14 @@ function createDiagnosisContext(diagnosis) {
   return {
     hasDiagnosis: true,
     target: safeTarget(diagnosis.targetUrl),
+    checkedAt: cleanText(diagnosis.checkedAt, 80),
+    assessment: cleanText(diagnosis.intelligence?.assessment, 200),
     measurements: {
       dnsMs: numericOrNull(metrics.dnsMs),
       tcpMs: numericOrNull(metrics.tcpMs),
       tlsMs: numericOrNull(metrics.tlsMs),
       ttfbMs: numericOrNull(metrics.ttfbMs),
+      contentTransferMs: numericOrNull(metrics.contentTransferMs),
       totalHttpMs: numericOrNull(metrics.totalHttpMs),
       averageRttMs: numericOrNull(metrics.averageRttMs),
       jitterMs: numericOrNull(metrics.jitterMs),
@@ -105,9 +117,50 @@ function createDiagnosisContext(diagnosis) {
         : Number.isInteger(metrics.httpStatus)
           ? metrics.httpStatus
           : null,
+      protocolVersion: cleanText(diagnosis.http?.protocolVersion, 30),
+      responseSizeBytes: numericOrNull(diagnosis.http?.responseSizeBytes),
       errorCode: cleanText(diagnosis.http?.errorCode, 80),
       error: cleanText(diagnosis.http?.error, 300)
     },
+    cdnCache: diagnosis.http?.cdnCache
+      ? {
+          cdnDetected: Boolean(diagnosis.http.cdnCache.cdn?.detected),
+          cdnProvider: cleanText(diagnosis.http.cdnCache.cdn?.provider, 80),
+          cacheStatus: cleanText(diagnosis.http.cdnCache.cache?.status, 40),
+          cacheLabel: cleanText(diagnosis.http.cdnCache.cache?.label, 80),
+          cacheConfidence: cleanText(diagnosis.http.cdnCache.cache?.confidence, 20),
+          explanation: cleanText(diagnosis.http.cdnCache.cache?.explanation, 300)
+        }
+      : null,
+    protocols: diagnosis.protocols
+      ? {
+          http2Supported: diagnosis.protocols.http2?.supported ?? null,
+          http2TtfbMs: numericOrNull(diagnosis.protocols.http2?.ttfbMs),
+          http3Advertised: Boolean(diagnosis.protocols.http3?.advertisedViaAltSvc),
+          http3Measured: Boolean(diagnosis.protocols.http3?.measured),
+          http3Supported: diagnosis.protocols.http3?.supported ?? null
+        }
+      : null,
+    coldWarmDns: diagnosis.dns?.coldWarmComparison?.available
+      ? {
+          coldDurationMs: numericOrNull(diagnosis.dns.coldWarmComparison.coldDurationMs),
+          warmDurationMs: numericOrNull(diagnosis.dns.coldWarmComparison.warmDurationMs),
+          cacheObserved: Boolean(diagnosis.dns.coldWarmComparison.cacheObserved)
+        }
+      : null,
+    coldWarmHttp: diagnosis.http?.coldWarm?.available
+      ? {
+          coldTotalMs: numericOrNull(diagnosis.http.coldWarm.cold?.totalDurationMs),
+          warmTotalMs: numericOrNull(diagnosis.http.coldWarm.warm?.totalDurationMs),
+          coldTtfbMs: numericOrNull(diagnosis.http.coldWarm.cold?.ttfbMs),
+          warmTtfbMs: numericOrNull(diagnosis.http.coldWarm.warm?.ttfbMs)
+        }
+      : null,
+    perspective: diagnosis.perspectiveComparison?.available
+      ? {
+          differences: (diagnosis.perspectiveComparison.differences || []).slice(0, 5)
+        }
+      : null,
     deterministicFindings: [...causes, ...bottlenecks].slice(0, MAX_CAUSES),
     anomalies,
     path: {
@@ -127,10 +180,6 @@ function createDiagnosisContext(diagnosis) {
     comparisons,
     recommendations: []
   };
-}
-
-function numericOrNull(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 module.exports = {

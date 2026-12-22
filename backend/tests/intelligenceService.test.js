@@ -5,6 +5,7 @@ const {
   calculateJitter,
   readMetrics
 } = require("../services/intelligenceService");
+const { classify } = require("../services/diagnosisService");
 
 // SYNTHETIC TEST FIXTURE — only for deterministic rule testing.
 function fixture(overrides = {}) {
@@ -44,7 +45,7 @@ function fixture(overrides = {}) {
 test("healthy synthetic measurements do not exceed configured thresholds", () => {
   const result = analyzeDiagnosis(fixture(), []);
 
-  assert.equal(result.assessment, "No configured bottleneck threshold exceeded");
+  assert.equal(result.assessment, "No clear bottleneck detected");
   assert.equal(result.bottlenecks.length, 0);
   assert.equal(result.anomalies.length, 0);
 });
@@ -189,15 +190,84 @@ test("different target history is excluded", () => {
 
 test("HTTP 3xx is identified as a redirect, not a network or server failure", () => {
   const result = analyzeDiagnosis(
-    fixture({ http: { statusCode: 301, ttfbMs: 90, totalDurationMs: 200 } }),
+    fixture({
+      http: {
+        statusCode: 301,
+        location: "https://example.test/new-path",
+        ttfbMs: 90,
+        totalDurationMs: 200
+      }
+    }),
     []
   );
 
   assert.ok(!result.bottlenecks.some((item) => item.category === "http_server_error"));
   assert.ok(result.rootCauses.some((item) => item.category === "http_redirect"));
+  assert.ok(result.rootCauses.some((item) => item.evidence.includes("https://example.test/new-path")));
+  assert.equal(result.assessment, "HTTP redirect response");
   assert.ok(!result.rootCauses.some((item) =>
     ["tcp_failure", "tls_failure"].includes(item.category)
   ));
+});
+
+test("HTTP 5xx is a server response, not a network connection failure", () => {
+  const result = analyzeDiagnosis(
+    fixture({ http: { statusCode: 503, ttfbMs: 90, totalDurationMs: 200 } }),
+    []
+  );
+
+  assert.ok(result.rootCauses.some((item) => item.category === "http_server_error"));
+  assert.ok(!result.rootCauses.some((item) =>
+    ["dns_failure", "tcp_failure", "tls_failure"].includes(item.category)
+  ));
+  assert.equal(result.assessment, "HTTP server error response");
+});
+
+test("limited external connectivity prevents a healthy overall assessment", () => {
+  const result = analyzeDiagnosis(
+    fixture({
+      networkHealth: {
+        status: "Limited connectivity",
+        remoteDiagnosisReliable: true,
+        note: "One independent internet endpoint did not respond."
+      }
+    }),
+    []
+  );
+
+  assert.equal(result.assessment, "Limited connectivity detected");
+  assert.ok(result.rootCauses.some((item) => item.category === "network_health_issue"));
+});
+
+test("HTTP responses do not become transport failures in the Phase 2 diagnosis", () => {
+  const findings = classify({
+    networkHealth: { status: "Healthy", remoteDiagnosisReliable: true },
+    dns: { success: true, durationMs: 12 },
+    tcp: { success: true, durationMs: 20 },
+    tls: { applicable: false, success: null },
+    ping: { success: true, averageRttMs: 10, packetLossPercent: 0 },
+    traceroute: { hops: [] },
+    http: { success: false, statusCode: 302, location: "https://example.test/new" }
+  });
+
+  assert.ok(findings.some((item) => item.issue === "HTTP redirect response"));
+  assert.ok(findings.some((item) => item.evidence.includes("https://example.test/new")));
+  assert.ok(!findings.some((item) => /connection failure|TLS handshake failure/i.test(item.issue)));
+});
+
+test("no successful diagnostic measurements are reported as insufficient evidence", () => {
+  const findings = classify({
+    networkHealth: { status: "Healthy", remoteDiagnosisReliable: true },
+    dns: { available: false, success: null },
+    tcp: { available: false, success: null },
+    tls: { available: false, success: null },
+    ping: { available: false, averageRttMs: null, packetLossPercent: null },
+    traceroute: { available: false, hops: [] },
+    http: { available: false, statusCode: null, ttfbMs: null, totalDurationMs: null }
+  });
+
+  assert.equal(findings[0].issue, "Insufficient measurement data");
+  assert.match(findings[0].evidence, /no usable/i);
 });
 
 test("HTTP 404 is a client response and not a network connection failure", () => {
@@ -210,7 +280,7 @@ test("HTTP 404 is a client response and not a network connection failure", () =>
   assert.ok(!result.rootCauses.some((item) =>
     ["dns_failure", "tcp_failure", "tls_failure"].includes(item.category)
   ));
-  assert.equal(result.assessment, "HTTP response requires attention");
+  assert.equal(result.assessment, "HTTP client error response");
 });
 
 test("a failed DNS measurement overrides an otherwise empty threshold assessment", () => {

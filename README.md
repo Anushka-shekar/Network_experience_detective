@@ -1,121 +1,161 @@
-# 🔍 Network Experience Detective (NED)
-### Find Why an Application Is Slow
+# Network Experience Detective (NED)
 
-NED (Network Experience Detective) is a network diagnostics and performance analysis tool designed to help developers understand why a website or application is slow or unreachable.
+**Intelligent Network Diagnostics, Observability, and Evidence-First AI Root-Cause Analysis**
 
-Instead of simply reporting whether a website is accessible, NED investigates different stages of the network connection, measures their response times, and presents the results through an interactive dashboard.
-
-The goal is to make network troubleshooting easier by converting technical network measurements into understandable diagnostic insights.
+Network Experience Detective (NED) is a full-stack network diagnostics and observability platform that turns low-level network probes (DNS, TCP, TLS, HTTP/1.1, HTTP/2, CDN/caching, ICMP ping/jitter, traceroute, and browser telemetry) into deterministic diagnostics, statistical anomaly alerts, and evidence-backed AI explanations.
 
 ---
 
-## 🚀 Problem Statement
+## Problem Statement
 
-When a website or application loads slowly, identifying the actual cause can be difficult.
+When a website, API, or SaaS endpoint feels slow or fails intermittently, traditional CLI tools (`ping`, `tracert`, `nslookup`, `curl`) produce fragmented terminal output that developers must stitch together manually. Worse, misinterpreting symptoms leads to false conclusions—such as blaming the network for an HTTP 404, mistaking silent traceroute hops for packet loss, or assuming a server-side probe reflects a user's local Wi-Fi link.
 
-The problem may be related to:
-- DNS resolution delays.
-- Slow TCP connection establishment.
-- TLS handshake delays.
-- High server response time.
-- Network latency.
-- Packet loss.
-- Network path issues.
-
-Traditional command-line utilities such as `ping`, `traceroute`, and `nslookup` provide individual measurements. Developers often need to run multiple commands and manually interpret the results.
-
-**NED brings these diagnostic checks together in one dashboard to provide a clearer picture of network performance.**
+**NED unifies multi-layer network probes, historical SQLite observability, browser-vs-server telemetry comparison, and an evidence-first AI diagnostic engine in a single platform.**
 
 ---
 
-## 💡 What Does NED Do?
+## Unique Features
 
-NED allows users to enter a website URL and perform a network diagnosis.
-
-It collects network measurements, analyzes connectivity, and displays the results in a structured format.
-
-The application helps answer questions such as:
-
-- Is the website reachable?
-- Is DNS resolution working?
-- How long does establishing a TCP connection take?
-- How much time does the TLS handshake require?
-- How long does the server take to send its first response?
-- Is packet loss occurring?
-- Which network hops are responding?
-- Where might a performance bottleneck exist?
+- **Evidence-First Diagnostic Pipeline**: Raw measurements → Validation → Deterministic rules & thresholds → Statistical anomaly scoring → Root-cause candidates (with confidence levels & alternative explanations) → AI explanation & advisory recommendations.
+- **Dual-Level AI Explanations (Simple + Technical)**: Beginner-friendly plain-English summaries alongside technical protocol/threshold analysis—both grounded strictly in measured values, with built-in deterministic evidence synthesis when no external LLM key is configured (`AI_PROVIDER=none`).
+- **Bounded AI Investigation Agent**: Autonomous up-to-3-step follow-up agent (`POST /api/ai/investigate`) that inspects suspicious metrics, selects allowlisted SSRF-safe probes, compares deltas, and updates the evidence report.
+- **Context-Aware AI Network Assistant**: Interactive chatbot (`POST /api/ai/chat`) with Simple/Technical mode toggle, suggested queries, and SQLite-persisted conversation threads per investigation.
+- **Browser vs. Server Perspective Comparison**: Uses Web Navigation Timing, Resource Timing, Network Information API, and browser probe telemetry to distinguish client-side/CORS restrictions from backend probe behavior.
+- **Cold vs. Warm & Protocol Analysis**: Measures cold/warm DNS resolution, cold/warm HTTP requests, HTTP/1.1 vs. HTTP/2 (`node:http2` ALPN), and honestly reports HTTP/3 `Alt-Svc` advertisement vs. runtime probe capability.
+- **CDN & Cache Intelligence**: Inspects `Cache-Control`, `Age`, `Via`, `ETag`, `Vary`, and CDN headers (`CF-Cache-Status`, `X-Vercel-Cache`, `X-Amz-Cf-Id`, etc.) without fabricating hits or providers.
+- **Route Enrichment**: Windows `tracert` hop parsing with reverse DNS (`dns.reverse`), Team Cymru ASN/ISP lookup, latency spike detection, and clear separation between silent/filtered hops and partial hop loss.
+- **SQLite Observability, Baselines & Periodic Monitoring**: Persistent storage (`node:sqlite`), URL-isolated trend charts, side-by-side run comparison, CSV/PDF export, recurring URL monitors, and statistical baseline anomaly alerts.
 
 ---
 
-## ✨ Features
+## Architecture Diagram
 
-### Phase 1 – Foundation
-- Interactive network monitoring dashboard.
-- URL-based diagnosis interface.
-- Backend API integration.
-- Dashboard navigation and settings.
-- Local diagnosis history.
-
-### Phase 2 – Network Diagnostics
-
-**1. DNS Resolution Analysis**
-- Measures hostname resolution duration.
-- Identifies DNS resolution failures.
-- Retrieves resolved IP addresses.
-- Handles invalid and unresolvable domains.
-
-**2. TCP Connection Analysis**
-- Measures TCP connection establishment time.
-- Identifies connection failures.
-
-**3. TLS Handshake Analysis**
-- Measures TLS handshake duration.
-- Displays TLS protocol information where available.
-
-**4. HTTP/HTTPS Performance Monitoring**
-- Sends an actual HTTP GET request.
-- Measures HTTP response status.
-- Calculates Time to First Byte (TTFB).
-- Measures total request duration.
-
-**5. Network Health Pre-check**
-- Displays local network interfaces.
-- Identifies the default gateway.
-- Checks internet connectivity.
-- Checks DNS connectivity.
-
-**6. Ping and Packet Loss Analysis**
-- Measures minimum, average and maximum RTT.
-- Calculates packet loss percentage.
-- Displays successful and failed probes.
-
-**7. Traceroute Analysis**
-- Identifies network hops between the source and destination.
-- Displays responding hop IP addresses.
-- Measures hop response times.
-- Identifies timed-out probes.
-
-**8. Root Cause Summary**
-- Uses diagnostic evidence to identify possible connectivity problems.
-- Displays the detected issue.
-- Provides supporting evidence.
-- Suggests possible next troubleshooting steps.
-
-**9. Network Timing Visualization**
-- Displays measured network timings through a chart.
-- Visualizes DNS, TCP, TLS, TTFB and total request duration.
-- Helps users understand the different stages of a connection.
-
-**10. Diagnosis History**
-- Maintains a local history of previous diagnoses.
-- Allows users to revisit previous diagnostic results.
+```mermaid
+flowchart LR
+  User["Browser UI (React + Recharts + Tailwind)"] -->|Navigation / Resource Timing| BrowserProbe["Browser Telemetry Module"]
+  User -->|SSE / REST| API["Express API + Rate Limiter + CORS"]
+  BrowserProbe --> API
+  API --> Safety["SSRF & IP Safety (ipaddr.js + IP Pinning)"]
+  Safety --> Engine["Diagnostic Engine (DNS, TCP, TLS, HTTP, HTTP/2, Ping, Traceroute, CDN/Cache)"]
+  Engine --> Rules["Deterministic Intelligence & Baseline Engine"]
+  Rules --> DB["SQLite Persistence (diagnoses, monitors, anomaly_alerts, ai_conversations)"]
+  Rules --> AI["AI Service & Bounded Investigation Agent (Deterministic / OpenAI / Gemini / Ollama)"]
+  AI --> DB
+  API --> Scheduler["Periodic Monitor & Webhook Alert Scheduler"]
+  Scheduler --> Engine
+```
 
 ---
 
-## ⚙️ How Does It Work?
+## Technology Stack
 
-NED follows a structured diagnostic workflow.
+- **Frontend**: React 18, Vite 6, Tailwind CSS 3, Recharts, Lucide React
+- **Backend**: Node.js 24, Express 4, Axios, `node:http2`, `node:tls`, `node:dns/promises`, `node:sqlite` (built-in)
+- **Security**: `ipaddr.js` SSRF CIDR filtering, IP-pinned sockets, custom sliding-window rate limiter, strict security headers
+- **AI Providers (Optional)**: OpenAI, Google Gemini, or local Ollama (`AI_PROVIDER=none` uses the built-in deterministic evidence engine)
 
-1. **User Input:** The user enters a website URL.
-2. **URL Validation:** The backend validates the target and rejects localhost, private and reserved addresses.
-3. **DNS Resolution:** The hostname is resolved and the lookup
+---
+
+## Screenshots
+
+> Add screenshots of your running deployment in `docs/screenshots/` after launching the app:
+> - **Overview Dashboard** (`docs/screenshots/overview.png`): KPI cards, URL-isolated phase trend charts, bottlenecks, anomalies, and latest AI summaries.
+> - **Live Investigation View** (`docs/screenshots/investigate.png`): Real-time SSE stage progress, Simple/Technical AI explanations, protocol matrix, traceroute hop chart, and AI Assistant panel.
+> - **History & Side-by-Side Diff** (`docs/screenshots/history-compare.png`): Searchable archive, CSV/PDF export, and run-to-run metric delta comparison.
+> - **Predictive Monitoring & Alerts** (`docs/screenshots/monitoring.png`): Scheduled targets and baseline deviation alert log.
+
+---
+
+## Installation Instructions
+
+### Prerequisites
+- **Node.js v22.5+ / v24.x** (uses built-in `node:sqlite`)
+- **npm 10+**
+- **Windows** (for native `ping.exe`, `tracert.exe`, and `Get-NetRoute` gateway checks; DNS/TCP/TLS/HTTP/HTTP2 diagnostics work cross-platform)
+
+### 1. Install Backend Dependencies
+```bash
+cd backend
+npm install
+cp .env.example .env
+```
+
+### 2. Install Frontend Dependencies
+```bash
+cd ../frontend
+npm install
+cp .env.example .env
+```
+
+### 3. Optional Environment Configuration (`backend/.env`)
+- Leave `AI_PROVIDER=none` to use the built-in deterministic evidence-first explanations and assistant, OR set `AI_PROVIDER=openai` / `gemini` / `ollama` with the corresponding API key/model.
+- Set `NED_ALERT_WEBHOOK_URL` if you want real webhook notifications for detected anomalies.
+- Set `NED_REMOTE_PROBE_URL` (and optional `NED_REMOTE_PROBE_TOKEN`) to query an external remote probe agent.
+
+---
+
+## Usage Instructions
+
+### Start Backend API (Terminal 1)
+```bash
+cd backend
+npm run dev
+```
+The Express API listens on `http://localhost:5000` and initializes `backend/data/ned.sqlite` automatically.
+
+### Start Frontend UI (Terminal 2)
+```bash
+cd frontend
+npm run dev
+```
+Open `http://localhost:5173` in your browser.
+
+### Run Automated Tests
+```bash
+cd backend
+npm test
+```
+
+### Build Frontend for Production
+```bash
+cd frontend
+npm run build
+```
+
+---
+
+## AI Diagnostic Workflow
+
+1. **Raw Probe Collection**: Every diagnostic module records actual values or `null` when unavailable (never coerced to `0`).
+2. **Deterministic Rules & Anomaly Scoring**: Evaluates DNS, TCP, TLS, TTFB, Total HTTP, RTT, packet loss, jitter, HTTP status classes (`3xx`, `4xx`, `5xx`), and historical same-target medians/z-scores.
+3. **Context Sanitization**: `aiContextServices.js` and `sanitizeDiagnosis()` strip untrusted control characters and pass only verified measurements to the AI layer.
+4. **Evidence-Based Explanation & Recommendations**: Generates Simple and Technical explanations plus advisory recommendations (`whatIsWrong`, `whyRelevant`, `whatToInvestigate`, `expectedImprovement`).
+5. **Bounded Investigation Agent**: Optionally executes up to 2 allowlisted follow-up probes (`dns_recheck`, `tcp_reprobe`, `http_warm_recheck`, `ping_extended`, `http2_reprobe`), computes deltas, and produces a final report.
+
+---
+
+## Network Measurement Methodology
+
+- **DNS**: Separate OS `A` and `AAAA` lookups + immediate repeat lookup for cold/warm comparison + non-blocking `CNAME`/TTL inspection.
+- **TCP & TLS**: Direct socket timing (`net.connect`, `tls.connect`) pinned to the SSRF-validated public IP with SNI verification.
+- **HTTP & CDN**: Custom non-keepalive `http.Agent`/`https.Agent` measuring TCP connect, TLS handshake, TTFB, content transfer (`total - TTFB`), byte size, and cold vs. warm repeat timing, plus conservative header inspection.
+- **Protocols**: Native `node:http2` ALPN `h2` probe; honest capability reporting for HTTP/3 (`curl --http3-only` only when compiled with nghttp3/quiche, otherwise marked unavailable while still reporting `Alt-Svc`).
+- **ICMP & Traceroute**: Bounded `ping.exe` and `tracert.exe` execution with explicit distinction between silent/filtered hops (`* * *`) and partial probe drops.
+
+---
+
+## Security Considerations
+
+- **SSRF Prevention**: `ipSafety.js` blocks `localhost`, `.local`, `.internal`, URLs with embedded credentials, non-HTTP(S) schemes, and all private/reserved IPv4 & IPv6 CIDRs (`127.0.0.0/8`, `10.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `::1`, `fc00::/7`, `fe80::/10`, etc.), re-validating before probes and pinning sockets to the resolved public IP.
+- **Safe Subprocess Execution**: Uses `execFile` (never shell string interpolation) with strict timeouts and `maxBuffer`.
+- **Rate Limiting & Headers**: Per-IP sliding-window rate limits on `/api/diagnose`, `/api/ai`, and `/api`, plus `nosniff` and `X-Frame-Options: DENY`.
+- **AI Safety**: Prompts mark diagnostic JSON and user input as untrusted data; the AI agent cannot invoke shell commands or arbitrary URLs.
+
+---
+
+## Future Enhancements
+
+- Native QUIC/HTTP3 client probing once Node.js exposes a stable HTTP/3 client API.
+- Multi-region remote probe worker agents packaged as lightweight Docker containers.
+- Linux/macOS native `ping` and `traceroute` parser branches for cross-platform host deployments.
+- Email/Slack/PagerDuty alert adapters alongside the existing webhook dispatcher.

@@ -22,13 +22,14 @@ function parsePingOutput(output, count) {
   };
 }
 
-async function pingTarget(address, requestedCount = 4) {
+async function pingTarget(address, requestedCount = 4, options = {}) {
   const count = Math.max(1, Math.min(10, Number(requestedCount) || 4));
 
   if (process.platform !== "win32") {
     return {
       available: false,
-      success: false,
+      skipped: true,
+      success: null,
       error: "Native ping diagnostics are currently supported on Windows only.",
       ...parsePingOutput("", count)
     };
@@ -38,7 +39,12 @@ async function pingTarget(address, requestedCount = 4) {
     const { stdout, stderr } = await execFileAsync(
       "ping.exe",
       ["-n", String(count), "-w", "1500", address],
-      { timeout: count * 2000 + 3000, windowsHide: true, maxBuffer: 64 * 1024 }
+      {
+        timeout: count * 2000 + 3000,
+        windowsHide: true,
+        maxBuffer: 64 * 1024,
+        signal: options.signal
+      }
     );
 
     const stats = parsePingOutput(`${stdout}\n${stderr}`, count);
@@ -55,11 +61,13 @@ async function pingTarget(address, requestedCount = 4) {
     return {
       available: true,
       success: stats.probesReceived > 0,
-      error: error.killed
-        ? "Ping command timed out."
-        : stats.probesReceived
-          ? null
-          : "No ping probes received a reply. ICMP may be blocked.",
+      error: error.name === "AbortError"
+        ? "Ping command was cancelled."
+        : error.killed
+          ? "Ping command timed out."
+          : stats.probesReceived
+            ? null
+            : "No ping probes received a reply. ICMP may be blocked.",
       ...stats
     };
   }

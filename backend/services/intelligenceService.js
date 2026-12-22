@@ -63,6 +63,7 @@ function readMetrics(diagnosis) {
           diagnosis?.http?.tlsHandshakeMs
         ),
     ttfbMs: firstMeasurement(diagnosis?.http?.ttfbMs),
+    contentTransferMs: firstMeasurement(diagnosis?.http?.contentTransferMs),
     totalHttpMs: firstMeasurement(diagnosis?.http?.totalDurationMs),
     averageRttMs: firstMeasurement(diagnosis?.ping?.averageRttMs),
     packetLossPercent: firstMeasurement(diagnosis?.ping?.packetLossPercent),
@@ -85,6 +86,19 @@ function median(values) {
   return sorted.length % 2
     ? sorted[middle]
     : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function computeStats(values) {
+  const valid = values.map(validMeasurement).filter((v) => v !== null);
+  if (!valid.length) return { count: 0, mean: null, median: null, stdDev: null };
+  const mean = valid.reduce((a, b) => a + b, 0) / valid.length;
+  const variance = valid.reduce((sum, v) => sum + (v - mean) ** 2, 0) / valid.length;
+  return {
+    count: valid.length,
+    mean: Number(mean.toFixed(2)),
+    median: Number(median(valid).toFixed(2)),
+    stdDev: Number(Math.sqrt(variance).toFixed(2))
+  };
 }
 
 const METRICS = [
@@ -133,12 +147,12 @@ function createBottlenecks(diagnosis, metrics) {
       unit: metric.unit,
       threshold: metric.threshold,
       severity: value > metric.threshold * 2 ? "High" : "Medium",
+      confidence: metric.key === "packetLossPercent" ? "Medium" : "High",
       evidence: `${metric.label} measured ${value}${metric.unit}; threshold is ${metric.threshold}${metric.unit}.`,
       explanation
     });
   }
 
-  // HTTP response classes are reported as root causes, not performance bottlenecks.
   const dnsMs = metrics.dnsMs;
   const tcpMs = metrics.tcpMs;
   const tlsMs = metrics.tlsMs;
@@ -158,6 +172,7 @@ function createBottlenecks(diagnosis, metrics) {
       unit: "ms",
       threshold: config.thresholds.ttfbMs,
       severity: ttfbMs > config.thresholds.ttfbMs * 2 ? "High" : "Medium",
+      confidence: "Medium",
       evidence: `TTFB was ${ttfbMs} ms while available DNS, TCP, and TLS timings did not exceed their configured thresholds.`,
       explanation: "This pattern can be consistent with server processing or an upstream dependency delay, but it does not prove a server fault."
     });
@@ -166,7 +181,7 @@ function createBottlenecks(diagnosis, metrics) {
   return findings;
 }
 
-function createAnomalies(currentMetrics, priorDiagnoses) {
+function createAnomalies(currentMetrics, priorDiagnoses, detectedAt = new Date().toISOString()) {
   const anomalies = [];
 
   for (const metric of METRICS) {
@@ -179,7 +194,8 @@ function createAnomalies(currentMetrics, priorDiagnoses) {
 
     if (previousValues.length < config.anomaly.minimumHistorySamples) continue;
 
-    const baseline = median(previousValues);
+    const stats = computeStats(previousValues);
+    const baseline = stats.median;
     if (baseline === null) continue;
 
     const delta = current - baseline;
@@ -190,6 +206,10 @@ function createAnomalies(currentMetrics, priorDiagnoses) {
           baseline * (config.anomaly.increaseRatio - 1)
         );
 
+    const zScore = stats.stdDev && stats.stdDev > 0
+      ? Number(((current - stats.mean) / stats.stdDev).toFixed(2))
+      : null;
+
     if (delta < minimumIncrease) continue;
 
     const percentChange = baseline === 0
@@ -199,17 +219,47 @@ function createAnomalies(currentMetrics, priorDiagnoses) {
     anomalies.push({
       category: metric.key,
       issue: `Increase in ${metric.label.toLowerCase()}`,
-      previousValue: Number(baseline.toFixed(2)),
+      previousValue: baseline,
+      meanBaseline: stats.mean,
+      stdDev: stats.stdDev,
+      zScore,
       currentValue: current,
       change: Number(delta.toFixed(2)),
       percentChange,
       unit: metric.unit,
-      severity: delta > minimumIncrease * 2 ? "High" : "Medium",
+      detectedAt,
+      severity: delta > minimumIncrease * 2 || (zScore !== null && zScore >= 3) ? "High" : "Medium",
       evidence: percentChange === null
         ? `${metric.label} changed from a historical median of 0${metric.unit} to ${current}${metric.unit}. Percentage change is undefined because the baseline is zero.`
-        : `${metric.label} changed from a historical median of ${Number(baseline.toFixed(2))}${metric.unit} to ${current}${metric.unit} (${percentChange > 0 ? "+" : ""}${percentChange}%).`,
+        : `${metric.label} changed from a historical median of ${baseline}${metric.unit} to ${current}${metric.unit} (${percentChange > 0 ? "+" : ""}${percentChange}%).`,
       explanation: `The current value exceeded the anomaly rule using ${previousValues.length} previous same-target measurements.`
     });
+  }
+
+  // Detect repeated failures across recent same-target history.
+  const currentFailed =
+    currentMetrics.httpStatus === null || currentMetrics.httpStatus >= 500;
+  if (currentFailed && priorDiagnoses.length >= 2) {
+    const recentTwo = priorDiagnoses.slice(0, 2);
+    const priorFailures = recentTwo.filter((d) => {
+      const m = readMetrics(d);
+      return m.httpStatus === null || m.httpStatus >= 500;
+    }).length;
+    if (priorFailures >= 2) {
+      anomalies.push({
+        category: "repeated_failure",
+        issue: "Repeated target failures detected",
+        previousValue: priorFailures,
+        currentValue: priorFailures + 1,
+        change: 1,
+        percentChange: null,
+        unit: "runs",
+        detectedAt,
+        severity: "High",
+        evidence: `The last ${priorFailures + 1} consecutive runs for this target failed or returned HTTP 5xx.`,
+        explanation: "Multiple consecutive failures indicate a persistent outage or misconfiguration rather than an isolated blip."
+      });
+    }
   }
 
   return anomalies;
@@ -275,6 +325,7 @@ function analyzeNetworkPath(traceroute) {
   );
 
   const timedOut = hops.filter((hop) => hop?.timeout === true);
+  const partialLossHops = hops.filter((hop) => hop?.classification === "partial_loss");
   const targetIp = traceroute?.targetIp || null;
   const destinationResponded = Boolean(
     targetIp &&
@@ -292,14 +343,22 @@ function analyzeNetworkPath(traceroute) {
     observations.push({
       type: "path_summary",
       severity: "Low",
-      evidence: `${responding.length} responding hops and ${timedOut.length} timed-out hops were returned.`
+      evidence: `${responding.length} responding hops and ${timedOut.length} non-responsive hops were returned.`
     });
 
     if (timedOut.length) {
       observations.push({
         type: "intermediate_timeouts",
         severity: "Low",
-        evidence: "Traceroute probes timed out at one or more hops. Routers may filter these probes; timeouts alone do not confirm a network failure."
+        evidence: "Traceroute probes timed out at one or more intermediate hops. Routers frequently filter ICMP/traceroute probes; silent hops are NOT classified as packet loss."
+      });
+    }
+
+    if (partialLossHops.length) {
+      observations.push({
+        type: "partial_hop_loss",
+        severity: "Medium",
+        evidence: `${partialLossHops.length} hop(s) answered some probes while dropping others.`
       });
     }
 
@@ -316,7 +375,7 @@ function analyzeNetworkPath(traceroute) {
           toHop: current.hop,
           increaseMs: Number(increase.toFixed(2)),
           evidence: `Measured hop RTT rose from ${previous.responseTimeMs} ms at hop ${previous.hop} to ${current.responseTimeMs} ms at hop ${current.hop}.`,
-          explanation: "This indicates a possible latency increase along this part of the observed path; it does not establish that either router caused end-to-end delay."
+          explanation: "This indicates a possible latency jump along this segment of the observed path; it does not establish that either router caused end-to-end delay."
         });
       }
     }
@@ -337,6 +396,7 @@ function analyzeNetworkPath(traceroute) {
     destinationResponded,
     respondingHopCount: responding.length,
     timedOutHopCount: timedOut.length,
+    partialLossHopCount: partialLossHops.length,
     observations
   };
 }
@@ -345,14 +405,36 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
   const causes = [];
   const health = diagnosis?.networkHealth;
 
-  if (health?.remoteDiagnosisReliable === false) {
+  if (health && health.status !== "Healthy") {
+    const healthIssue = health.status === "DNS problem"
+      ? "DNS connectivity problem"
+      : health.status === "Local network problem"
+        ? "Local network problem"
+        : health.status === "Limited connectivity"
+          ? "Limited connectivity detected"
+          : health.status === "No internet"
+            ? "Internet connectivity problem"
+            : "Network health is inconclusive";
     causes.push({
-      category: "internet_connectivity",
-      issue: "External connectivity could not be confirmed",
-      severity: "High",
-      evidence: health.note || "External connectivity pre-check failed.",
-      explanation: "The target measurements may be unavailable because external connectivity was not confirmed.",
-      nextStep: "Check the local network, gateway, DNS configuration, and any VPN or firewall."
+      category: health.remoteDiagnosisReliable === false
+        ? "internet_connectivity"
+        : "network_health_issue",
+      issue: healthIssue,
+      severity: health.status === "Inconclusive" || health.status === "Limited connectivity"
+        ? "Medium"
+        : "High",
+      confidence: health.status === "Inconclusive" ? "Low" : "High",
+      supportingMeasurements: [
+        { metric: "networkHealthStatus", value: health.status, unit: "", threshold: "Healthy" }
+      ],
+      alternativeExplanations: [
+        "Corporate proxies, VPNs, or ICMP filtering on the gateway can trigger partial pre-check warnings."
+      ],
+      evidence: health.note || `Network health pre-check reported ${health.status}.`,
+      explanation: health.remoteDiagnosisReliable === false
+        ? "External connectivity was not confirmed, so remote target measurements were skipped or cannot be interpreted reliably."
+        : "The pre-check found a local, DNS, or partial connectivity issue even though some remote checks may have succeeded.",
+      nextStep: "Review the interface, gateway, DNS connectivity, and individual internet endpoint checks above."
     });
   }
 
@@ -361,6 +443,14 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       category: "dns_failure",
       issue: "DNS resolution failure",
       severity: diagnosis.dns.errorCode === "ENOTFOUND" ? "Medium" : "High",
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "dnsErrorCode", value: diagnosis.dns.errorCode || "DNS_ERROR", unit: "", threshold: "resolved" },
+        ...(metrics.dnsMs !== null ? [{ metric: "dnsMs", value: metrics.dnsMs, unit: "ms", threshold: config.thresholds.dnsMs }] : [])
+      ],
+      alternativeExplanations: [
+        "The domain may be misspelled or unregistered (NXDOMAIN), or the configured DNS resolver may be unreachable."
+      ],
       evidence: `${diagnosis.dns.errorCode || "DNS_ERROR"}: ${diagnosis.dns.error || "No DNS error details were returned."}`,
       explanation: "The target hostname did not produce a usable address. TCP and TLS results are not interpreted as failures when DNS did not provide a target IP.",
       nextStep: "Check the resolver response and retry after confirming the hostname and DNS service."
@@ -372,6 +462,14 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       category: "tcp_failure",
       issue: diagnosis.tcp.failureType === "timeout" ? "TCP connection timeout" : "TCP connection failure",
       severity: "High",
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "tcpError", value: diagnosis.tcp.errorCode || "TCP_ERROR", unit: "", threshold: "connected" },
+        ...(metrics.tcpMs !== null ? [{ metric: "tcpMs", value: metrics.tcpMs, unit: "ms", threshold: config.thresholds.tcpMs }] : [])
+      ],
+      alternativeExplanations: [
+        "The destination service may not be listening on the requested port, or a firewall along the route may be dropping SYN packets."
+      ],
       evidence: `${diagnosis.tcp.errorCode || "TCP_ERROR"}: ${diagnosis.tcp.error || "TCP connection failed."}`,
       explanation: "A TCP connection to the resolved target address and port did not complete.",
       nextStep: "Check the target port, destination firewall, local firewall, and route."
@@ -388,9 +486,76 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       category: "tls_failure",
       issue: "TLS handshake failure",
       severity: "High",
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "tlsError", value: diagnosis.tls.error || "TLS_ERROR", unit: "", threshold: "verified" }
+      ],
+      alternativeExplanations: [
+        "An expired/mismatched certificate, unsupported TLS version, or intercepting proxy can cause TLS negotiation to fail."
+      ],
       evidence: `${diagnosis.tls.errorCode || "TLS_ERROR"}: ${diagnosis.tls.error || "TLS handshake failed."}`,
       explanation: "The HTTPS TLS negotiation failed after the connection attempt.",
       nextStep: "Check certificate validity, TLS compatibility, and any proxy or TLS inspection."
+    });
+  }
+
+  const httpErrorText = `${diagnosis?.http?.errorCode || ""} ${diagnosis?.http?.error || ""}`;
+  if (metrics.httpStatus === null && /timeout|timed out|ECONNABORTED|ETIMEDOUT/i.test(httpErrorText)) {
+    causes.push({
+      category: "http_timeout",
+      issue: "HTTP request timeout",
+      severity: "High",
+      confidence: "Medium",
+      supportingMeasurements: [
+        ...(metrics.tcpMs !== null ? [{ metric: "tcpMs", value: metrics.tcpMs, unit: "ms", threshold: config.thresholds.tcpMs }] : []),
+        ...(metrics.totalHttpMs !== null ? [{ metric: "totalHttpMs", value: metrics.totalHttpMs, unit: "ms", threshold: config.thresholds.totalHttpMs }] : [])
+      ],
+      alternativeExplanations: [
+        "The server accepted the connection but stalled before sending headers, or heavy packet loss slowed the HTTP exchange."
+      ],
+      evidence: httpErrorText.trim() || "The HTTP request timed out before returning a status.",
+      explanation: "No HTTP response status arrived before the request timed out. This evidence alone does not distinguish network delay from destination processing delay.",
+      nextStep: "Compare the TCP and TLS phase measurements, then retry the request."
+    });
+  } else if (
+    metrics.httpStatus === null &&
+    !causes.some((cause) => cause.category === "tcp_failure") &&
+    /ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH/i.test(httpErrorText)
+  ) {
+    causes.push({
+      category: "http_connection_error",
+      issue: "HTTP request connection error",
+      severity: "High",
+      confidence: "Medium",
+      supportingMeasurements: [
+        { metric: "httpError", value: httpErrorText.trim(), unit: "", threshold: "HTTP response" }
+      ],
+      alternativeExplanations: [
+        "The server or an intermediary may reset HTTP connections even after an initial TCP handshake."
+      ],
+      evidence: httpErrorText.trim(),
+      explanation: "The HTTP request could not establish or maintain its connection and did not receive an HTTP status.",
+      nextStep: "Compare the separate TCP check and retry to determine whether the connection error persists."
+    });
+  } else if (
+    metrics.httpStatus === null &&
+    !causes.some((cause) => cause.category === "tls_failure") &&
+    /TLS certificate validation failed|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT/i.test(httpErrorText)
+  ) {
+    causes.push({
+      category: "tls_failure",
+      issue: "TLS certificate validation failure",
+      severity: "High",
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "httpError", value: httpErrorText.trim(), unit: "", threshold: "valid certificate" }
+      ],
+      alternativeExplanations: [
+        "Check local system clock accuracy in addition to server certificate expiration."
+      ],
+      evidence: httpErrorText.trim(),
+      explanation: "The HTTPS request failed certificate validation before receiving an HTTP status.",
+      nextStep: "Check the certificate chain, expiration date, and local system clock."
     });
   }
 
@@ -400,6 +565,13 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       category: "http_server_error",
       issue: "HTTP server error response",
       severity: "High",
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "httpStatus", value: status, unit: "", threshold: "2xx/3xx" }
+      ],
+      alternativeExplanations: [
+        "An upstream gateway, reverse proxy, or overloaded origin backend may have returned the 5xx status."
+      ],
       evidence: `The target returned HTTP ${status}.`,
       explanation: "The target or an upstream service returned a 5xx response.",
       nextStep: "Check the destination service health and server-side logs."
@@ -409,6 +581,13 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       category: "http_client_error",
       issue: "HTTP client error response",
       severity: "Low",
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "httpStatus", value: status, unit: "", threshold: "2xx/3xx" }
+      ],
+      alternativeExplanations: [
+        "The endpoint path may not exist (404), require authentication (401/403), or reject the automated User-Agent."
+      ],
       evidence: `The target returned HTTP ${status}.`,
       explanation: "A 4xx status is an HTTP response and is not a DNS, TCP, or TLS connection failure.",
       nextStep: "Check the requested path, method, and any required authentication."
@@ -418,7 +597,14 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       category: "http_redirect",
       issue: "HTTP redirect response",
       severity: "Low",
-      evidence: `The target returned HTTP ${status}.`,
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "httpStatus", value: status, unit: "", threshold: "2xx" }
+      ],
+      alternativeExplanations: [
+        "Redirects from http:// to https:// or apex domain to www are normal web configuration."
+      ],
+      evidence: `The target returned HTTP ${status}.${diagnosis?.http?.location ? ` Location: ${diagnosis.http.location}` : " No Location header was returned."}`,
       explanation: "A 3xx status is an HTTP response instructing the client to use or consider another resource. It confirms that an HTTP server responded; it is not a network connection failure.",
       nextStep: "Check the Location header and confirm whether the redirect destination is expected."
     });
@@ -429,6 +615,15 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       category: item.category,
       issue: item.issue,
       severity: item.severity,
+      confidence: item.confidence || "Medium",
+      supportingMeasurements: [
+        { metric: item.category, value: item.measuredValue, unit: item.unit, threshold: item.threshold }
+      ],
+      alternativeExplanations: [
+        item.category === "possible_server_response_delay"
+          ? "CDN cache miss, cold serverless/origin worker, or database query latency can elevate TTFB."
+          : "Transient network congestion or background load on the host can affect single-point timings."
+      ],
       evidence: item.evidence,
       explanation: item.explanation,
       nextStep: item.category === "possible_server_response_delay"
@@ -442,6 +637,13 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
       category: `anomaly_${item.category}`,
       issue: item.issue,
       severity: item.severity,
+      confidence: "Medium",
+      supportingMeasurements: [
+        { metric: item.category, value: item.currentValue, unit: item.unit, threshold: item.previousValue }
+      ],
+      alternativeExplanations: [
+        "Time-of-day traffic variations or route changes can shift latency relative to earlier runs."
+      ],
       evidence: item.evidence,
       explanation: item.explanation,
       nextStep: "Repeat the diagnosis to determine whether the change persists."
@@ -449,18 +651,43 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
   }
 
   if (!causes.length) {
-    causes.push({
-      category: "no_clear_bottleneck",
-      issue: Object.values(metrics).every((value) => value === null)
-        ? "Insufficient measurement data"
-        : "No clear bottleneck detected",
-      severity: "Low",
-      evidence: Object.values(metrics).every((value) => value === null)
-        ? "No usable performance measurements were returned."
-        : "Available measurements did not exceed configured thresholds.",
-      explanation: "A single diagnosis is a point-in-time observation and may not capture intermittent behavior.",
-      nextStep: "Run more diagnoses of the same target to build a comparable baseline."
-    });
+    const invalidCause = (diagnosis?.rootCauses || []).find(
+      (c) => c?.issue === "Invalid or blocked URL"
+    );
+    if (invalidCause) {
+      causes.push({
+        category: "invalid_url",
+        issue: invalidCause.issue,
+        severity: "Low",
+        confidence: "High",
+        supportingMeasurements: [],
+        alternativeExplanations: [],
+        evidence: invalidCause.evidence,
+        explanation: invalidCause.explanation,
+        nextStep: invalidCause.nextStep
+      });
+    } else {
+      const empty = Object.values(metrics).every((value) => value === null);
+      causes.push({
+        category: empty ? "insufficient_data" : "no_clear_bottleneck",
+        issue: empty
+          ? "Insufficient measurement data"
+          : "No clear bottleneck detected",
+        severity: "Low",
+        confidence: empty ? "Low" : "Medium",
+        supportingMeasurements: [],
+        alternativeExplanations: [
+          empty
+            ? "Measurements could not be collected due to an upstream error or skipped probes."
+            : "Intermittent slowdowns may not appear in a single probe run, or the delay may occur inside browser JS/rendering rather than the network."
+        ],
+        evidence: empty
+          ? "No usable performance measurements were returned."
+          : "Available measurements did not exceed configured thresholds.",
+        explanation: "A single diagnosis is a point-in-time observation and may not capture intermittent behavior.",
+        nextStep: "Run more diagnoses of the same target to build a comparable baseline."
+      });
+    }
   }
 
   return causes;
@@ -488,6 +715,19 @@ function buildTrend(current, priorDiagnoses) {
   });
 }
 
+function computeBaselines(priorDiagnoses) {
+  const baselines = {};
+  for (const metric of METRICS) {
+    const values = priorDiagnoses
+      .map((d) => readMetrics(d)[metric.key])
+      .filter((v) => v !== null);
+    if (values.length) {
+      baselines[metric.key] = computeStats(values);
+    }
+  }
+  return baselines;
+}
+
 function analyzeDiagnosis(diagnosis, history = []) {
   const metrics = readMetrics(diagnosis);
   const target = normalizedTarget(diagnosis?.targetUrl);
@@ -495,28 +735,39 @@ function analyzeDiagnosis(diagnosis, history = []) {
   const priorDiagnoses = sameTargetHistory.slice(0, config.maxHistoryRecords);
 
   const bottlenecks = createBottlenecks(diagnosis, metrics);
-  const anomalies = createAnomalies(metrics, priorDiagnoses);
+  const anomalies = createAnomalies(metrics, priorDiagnoses, diagnosis?.checkedAt || new Date().toISOString());
   const networkPath = analyzeNetworkPath(diagnosis?.traceroute);
   const rootCauses = createRootCauses(diagnosis, metrics, bottlenecks, anomalies);
   const measurementCount = Object.values(metrics)
     .filter((value) => value !== null)
     .length;
 
+  const networkHealthCause = rootCauses.find((cause) => cause.category === "network_health_issue");
   const assessment = rootCauses.some((cause) => cause.category === "dns_failure")
     ? "DNS resolution issue detected"
-    : rootCauses.some((cause) => ["tcp_failure", "tls_failure", "internet_connectivity"].includes(cause.category))
-      ? "Connectivity issue detected"
-      : rootCauses.some((cause) => cause.category === "http_server_error")
-        ? "HTTP server issue detected"
-        : rootCauses.some((cause) => cause.category === "http_client_error" || cause.category === "http_redirect")
-          ? "HTTP response requires attention"
-          : rootCauses.some((cause) => cause.severity === "High")
-            ? "Significant issue detected"
-            : bottlenecks.length || anomalies.length
-              ? "Potential performance issue detected"
-              : measurementCount === 0
-                ? "Insufficient measurement data"
-                : "No configured bottleneck threshold exceeded";
+    : networkHealthCause?.issue === "DNS connectivity problem"
+      ? "DNS connectivity issue detected"
+      : networkHealthCause?.issue === "Limited connectivity detected"
+        ? "Limited connectivity detected"
+        : networkHealthCause?.issue === "Network health is inconclusive"
+          ? "Network health inconclusive"
+      : rootCauses.some((cause) => cause.category === "http_timeout")
+        ? "HTTP request timeout detected"
+          : rootCauses.some((cause) => ["tcp_failure", "tls_failure", "internet_connectivity", "network_health_issue"].includes(cause.category))
+            ? "Connectivity issue detected"
+            : rootCauses.some((cause) => cause.category === "http_server_error")
+              ? "HTTP server error response"
+              : rootCauses.some((cause) => cause.category === "http_client_error")
+                ? "HTTP client error response"
+                : rootCauses.some((cause) => cause.category === "http_redirect")
+                  ? "HTTP redirect response"
+                  : rootCauses.some((cause) => cause.severity === "High")
+                    ? "Significant issue detected"
+                    : bottlenecks.length || anomalies.length
+                      ? "Potential performance issue detected"
+                      : measurementCount === 0
+                        ? "Insufficient measurement data"
+                        : "No clear bottleneck detected";
 
   const previous = priorDiagnoses[0] || null;
 
@@ -526,6 +777,7 @@ function analyzeDiagnosis(diagnosis, history = []) {
     targetUrl: target,
     thresholds: config.thresholds,
     metrics,
+    baselines: computeBaselines(priorDiagnoses),
     bottlenecks,
     anomalies,
     networkPath,

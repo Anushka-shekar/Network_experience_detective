@@ -29,12 +29,35 @@ function getInterfaces() {
   return active;
 }
 
-async function getDefaultGateway() {
+async function getDefaultGateway(signal) {
   if (process.platform !== "win32") {
     return {
       address: null,
       error: "Default gateway detection is implemented for Windows."
     };
+  }
+
+  // Try fast route.exe first (~50ms) before falling back to PowerShell (~3-4s cold start).
+  try {
+    const { stdout } = await execFileAsync(
+      "route.exe",
+      ["print", "-4"],
+      { timeout: 2500, windowsHide: true, maxBuffer: 64 * 1024, signal }
+    );
+
+    for (const line of stdout.split(/\r?\n/)) {
+      const match = line.match(
+        /^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d{1,3}(?:\.\d{1,3}){3})\s+/
+      );
+      if (match) {
+        return { address: match[1], error: null, source: "route.exe" };
+      }
+    }
+  } catch {
+    // Fall back to PowerShell below unless aborted.
+    if (signal?.aborted) {
+      return { address: null, error: "Gateway detection cancelled." };
+    }
   }
 
   try {
@@ -46,31 +69,12 @@ async function getDefaultGateway() {
         "-Command",
         "Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Sort-Object RouteMetric | Select-Object -First 1 -ExpandProperty NextHop"
       ],
-      { timeout: 4000, windowsHide: true, maxBuffer: 32 * 1024 }
+      { timeout: 3500, windowsHide: true, maxBuffer: 32 * 1024, signal }
     );
 
     const address = stdout.trim();
     if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) {
       return { address, error: null, source: "Get-NetRoute" };
-    }
-  } catch {
-    // Fall back to route.exe below.
-  }
-
-  try {
-    const { stdout } = await execFileAsync(
-      "route.exe",
-      ["print", "-4"],
-      { timeout: 4000, windowsHide: true, maxBuffer: 64 * 1024 }
-    );
-
-    for (const line of stdout.split(/\r?\n/)) {
-      const match = line.match(
-        /^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d{1,3}(?:\.\d{1,3}){3})\s+/
-      );
-      if (match) {
-        return { address: match[1], error: null, source: "route.exe" };
-      }
     }
 
     return { address: null, error: "No IPv4 default gateway was reported." };
@@ -79,7 +83,7 @@ async function getDefaultGateway() {
   }
 }
 
-async function checkGateway(address) {
+async function checkGateway(address, signal) {
   if (process.platform !== "win32" || !address) {
     return {
       checked: false,
@@ -91,8 +95,8 @@ async function checkGateway(address) {
   try {
     await execFileAsync(
       "ping.exe",
-      ["-n", "1", "-w", "1200", address],
-      { timeout: 2500, windowsHide: true, maxBuffer: 32 * 1024 }
+      ["-n", "1", "-w", "1000", address],
+      { timeout: 2000, windowsHide: true, maxBuffer: 32 * 1024, signal }
     );
     return { checked: true, reachable: true, error: null };
   } catch {
@@ -104,7 +108,7 @@ async function checkGateway(address) {
   }
 }
 
-function checkHttps(url) {
+function checkHttps(url, signal) {
   const startedAt = performance.now();
 
   return new Promise((resolve) => {
@@ -115,12 +119,17 @@ function checkHttps(url) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       request?.destroy();
       resolve({
         ...result,
         durationMs: Number((performance.now() - startedAt).toFixed(2))
       });
     };
+
+    const onAbort = () => finish({ ok: false, statusCode: null, error: "Cancelled." });
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     const timer = setTimeout(
       () => finish({ ok: false, statusCode: null, error: "Timed out." }),
@@ -166,18 +175,37 @@ function checkHttps(url) {
   });
 }
 
-async function checkDnsConnectivity() {
+async function checkDnsConnectivity(signal) {
   const startedAt = performance.now();
+  let timer;
 
   try {
     const records = await Promise.race([
       dns.lookup("example.com", { all: true, verbatim: true }),
       new Promise((_, reject) => {
-        setTimeout(() => {
+        timer = setTimeout(() => {
           const error = new Error("DNS health check timed out.");
           error.code = "ETIMEDOUT";
           reject(error);
         }, CHECK_TIMEOUT_MS);
+
+        if (signal) {
+          if (signal.aborted) {
+            const err = new Error("DNS health check cancelled.");
+            err.code = "ECANCELLED";
+            reject(err);
+          } else {
+            signal.addEventListener(
+              "abort",
+              () => {
+                const err = new Error("DNS health check cancelled.");
+                err.code = "ECANCELLED";
+                reject(err);
+              },
+              { once: true }
+            );
+          }
+        }
       })
     ]);
 
@@ -198,39 +226,49 @@ async function checkDnsConnectivity() {
       errorCode: error.code || "DNS_ERROR",
       error: error.message || "DNS health check failed."
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function runNetworkHealthCheck() {
+async function runNetworkHealthCheck(options = {}) {
+  const signal = options.signal;
   const interfaces = getInterfaces();
 
-  let defaultGateway;
-  try {
-    defaultGateway = await getDefaultGateway();
-  } catch (error) {
-    defaultGateway = {
-      address: null,
-      error: error.message || "Gateway detection failed."
-    };
-  }
+  // Run gateway detection+ping, DNS connectivity, and internet endpoint checks concurrently.
+  const gatewayPipeline = (async () => {
+    let defaultGateway;
+    try {
+      defaultGateway = await getDefaultGateway(signal);
+    } catch (error) {
+      defaultGateway = {
+        address: null,
+        error: error.message || "Gateway detection failed."
+      };
+    }
 
-  let gatewayCheck;
-  try {
-    gatewayCheck = await checkGateway(defaultGateway.address);
-  } catch (error) {
-    gatewayCheck = {
-      checked: false,
-      reachable: null,
-      error: error.message || "Gateway check failed."
-    };
-  }
+    let gatewayCheck;
+    try {
+      gatewayCheck = await checkGateway(defaultGateway.address, signal);
+    } catch (error) {
+      gatewayCheck = {
+        checked: false,
+        reachable: null,
+        error: error.message || "Gateway check failed."
+      };
+    }
 
-  const [dnsConnectivity, ...internetChecks] = await Promise.all([
-    checkDnsConnectivity(),
-    checkHttps("https://www.cloudflare.com/cdn-cgi/trace"),
-    checkHttps("https://connectivitycheck.gstatic.com/generate_204")
+    return { defaultGateway, gatewayCheck };
+  })();
+
+  const [gatewayOutcome, dnsConnectivity, ...internetChecks] = await Promise.all([
+    gatewayPipeline,
+    checkDnsConnectivity(signal),
+    checkHttps("https://www.cloudflare.com/cdn-cgi/trace", signal),
+    checkHttps("https://connectivitycheck.gstatic.com/generate_204", signal)
   ]);
 
+  const { defaultGateway, gatewayCheck } = gatewayOutcome;
   const successfulChecks = internetChecks.filter((check) => check.ok).length;
   const internetAvailable = successfulChecks > 0;
   const hasActiveInterface = interfaces.length > 0;

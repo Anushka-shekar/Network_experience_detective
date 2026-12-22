@@ -8,8 +8,9 @@ function classifyTcpError(error) {
   return "connection_error";
 }
 
-function checkTcpConnection(address, port, timeoutMs = 5000) {
+function checkTcpConnection(address, port, timeoutMs = 5000, options = {}) {
   const startedAt = performance.now();
+  const signal = options.signal;
 
   return new Promise((resolve) => {
     let settled = false;
@@ -18,6 +19,7 @@ function checkTcpConnection(address, port, timeoutMs = 5000) {
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       socket?.destroy();
 
       resolve({
@@ -27,6 +29,17 @@ function checkTcpConnection(address, port, timeoutMs = 5000) {
         ...result
       });
     };
+
+    const onAbort = () =>
+      finish({
+        success: false,
+        errorCode: "ECANCELLED",
+        error: "TCP check cancelled.",
+        failureType: "cancelled"
+      });
+
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
       socket = net.connect({ host: address, port });
