@@ -1,6 +1,8 @@
 import {
   Activity,
   BellRing,
+  BookOpen,
+  Bot,
   Clock3,
   Cpu,
   LayoutDashboard,
@@ -15,6 +17,8 @@ const navigation = [
   { label: "Investigate", icon: Search, view: "investigate" },
   { label: "History & Compare", icon: Clock3, view: "history" },
   { label: "Monitoring", icon: BellRing, view: "monitoring" },
+  { label: "Learn NED", icon: BookOpen, view: "learn" },
+  { label: "AI Assistant", icon: Bot, view: "assistant" },
   { label: "Settings", icon: Settings2, view: "settings" }
 ];
 

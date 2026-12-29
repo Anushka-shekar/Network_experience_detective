@@ -19,7 +19,9 @@ When a website, API, or SaaS endpoint feels slow or fails intermittently, tradit
 - **Evidence-First Diagnostic Pipeline**: Raw measurements → Validation → Deterministic rules & thresholds → Statistical anomaly scoring → Root-cause candidates (with confidence levels & alternative explanations) → AI explanation & advisory recommendations.
 - **Dual-Level AI Explanations (Simple + Technical)**: Beginner-friendly plain-English summaries alongside technical protocol/threshold analysis—both grounded strictly in measured values, with built-in deterministic evidence synthesis when no external LLM key is configured (`AI_PROVIDER=none`).
 - **Bounded AI Investigation Agent**: Autonomous up-to-3-step follow-up agent (`POST /api/ai/investigate`) that inspects suspicious metrics, selects allowlisted SSRF-safe probes, compares deltas, and updates the evidence report.
-- **Context-Aware AI Network Assistant**: Interactive chatbot (`POST /api/ai/chat`) with Simple/Technical mode toggle, suggested queries, and SQLite-persisted conversation threads per investigation.
+- **Learn NED Interactive Learning Center**: Beginner-friendly guide covering why NED exists, an interactive 9-step pipeline walkthrough matching the real engine, 20 searchable networking concepts (simple definition, analogy, technical explanation, how NED measures each), result interpretation guide, and a clearly labeled sample-data walkthrough.
+- **Dedicated AI Assistant with Persistent Sessions**: Full conversational interface supporting **Beginner**, **Technical**, and **Investigation** modes, multi-turn conversation memory (OpenAI, Gemini, or local Ollama), XSS-safe Markdown + code formatting, standalone general networking mode, and direct **"Ask NED AI"** handoff from any investigation report. Never disguises hardcoded replies as a live LLM when no provider is configured.
+- **Context-Aware AI Network Assistant**: Also embedded inline on the Investigate page (`POST /api/ai/chat`) with SQLite-persisted conversation threads (`ai_sessions` + `ai_conversations`).
 - **Browser vs. Server Perspective Comparison**: Uses Web Navigation Timing, Resource Timing, Network Information API, and browser probe telemetry to distinguish client-side/CORS restrictions from backend probe behavior.
 - **Cold vs. Warm & Protocol Analysis**: Measures cold/warm DNS resolution, cold/warm HTTP requests, HTTP/1.1 vs. HTTP/2 (`node:http2` ALPN), and honestly reports HTTP/3 `Alt-Svc` advertisement vs. runtime probe capability.
 - **CDN & Cache Intelligence**: Inspects `Cache-Control`, `Age`, `Via`, `ETag`, `Vary`, and CDN headers (`CF-Cache-Status`, `X-Vercel-Cache`, `X-Amz-Cf-Id`, etc.) without fabricating hits or providers.
@@ -189,7 +191,11 @@ npm run build
 | `GET` | `/api/anomalies` | Statistical baseline deviation log |
 | `GET` | `/api/ai/status` | AI provider configuration status (never exposes API keys) |
 | `POST` | `/api/ai/explain` | Evidence-first Simple + Technical explanation |
-| `POST` | `/api/ai/chat` | Context-aware conversational assistant (`GET /api/ai/chat/:diagnosisId`) |
+| `POST` | `/api/ai/chat` | Context-aware conversational assistant (supports optional `sessionId`, standalone mode, and `allowFallback`) |
+| `GET/POST` | `/api/ai/sessions` | List or create persistent AI chat sessions (`ai_sessions` table) |
+| `GET` | `/api/ai/sessions/:sessionId/messages` | Fetch message history for a chat session |
+| `DELETE` | `/api/ai/sessions/:sessionId/messages` | Clear messages in a session |
+| `DELETE` | `/api/ai/sessions/:sessionId` | Delete a chat session and its messages |
 | `POST` | `/api/ai/investigate` | Bounded follow-up active probe agent (SSRF-safe allowlist) |
 
 ## Future Enhancements

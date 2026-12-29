@@ -1,7 +1,12 @@
 const express = require("express");
 const {
+  clearSessionHandler,
+  deleteSessionHandler,
   getAiStatus,
   getChatHistory,
+  getSessionMessagesHandler,
+  getSessions,
+  postCreateSession,
   postExplanation,
   postInvestigate,
   postQuestion
@@ -19,6 +24,11 @@ router.get("/status", getAiStatus);
 router.post("/explain", aiLimiter, postExplanation);
 router.post("/chat", aiLimiter, postQuestion);
 router.get("/chat/:diagnosisId", aiLimiter, getChatHistory);
+router.get("/sessions", aiLimiter, getSessions);
+router.post("/sessions", aiLimiter, postCreateSession);
+router.get("/sessions/:sessionId/messages", aiLimiter, getSessionMessagesHandler);
+router.delete("/sessions/:sessionId/messages", aiLimiter, clearSessionHandler);
+router.delete("/sessions/:sessionId", aiLimiter, deleteSessionHandler);
 router.post("/investigate", aiLimiter, postInvestigate);
 
 module.exports = router;

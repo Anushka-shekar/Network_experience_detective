@@ -347,3 +347,47 @@ export async function getAiChatHistory(diagnosisId) {
   const response = await api.get(`/ai/chat/${encodeURIComponent(diagnosisId)}`);
   return response.data;
 }
+
+export async function listAiSessions() {
+  const response = await api.get("/ai/sessions");
+  return response.data;
+}
+
+export async function createAiSession(payload = {}) {
+  const response = await api.post("/ai/sessions", payload);
+  return response.data;
+}
+
+export async function getAiSessionMessages(sessionId) {
+  const response = await api.get(`/ai/sessions/${encodeURIComponent(sessionId)}/messages`);
+  return response.data;
+}
+
+export async function clearAiSessionMessages(sessionId) {
+  const response = await api.delete(`/ai/sessions/${encodeURIComponent(sessionId)}/messages`);
+  return response.data;
+}
+
+export async function deleteAiSession(sessionId) {
+  const response = await api.delete(`/ai/sessions/${encodeURIComponent(sessionId)}`);
+  return response.data;
+}
+
+export async function askAiAssistantSession({
+  question,
+  sessionId = null,
+  diagnosis = null,
+  diagnosisId = null,
+  mode = "beginner",
+  allowFallback = true
+}) {
+  const response = await api.post("/ai/chat", {
+    question,
+    sessionId,
+    diagnosis,
+    diagnosisId,
+    mode,
+    allowFallback
+  });
+  return response.data;
+}

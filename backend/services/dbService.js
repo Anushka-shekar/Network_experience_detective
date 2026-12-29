@@ -116,6 +116,34 @@ function runMigrations(db) {
     `);
     version = 1;
   }
+
+  if (version < 2) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS ai_sessions (
+        id TEXT PRIMARY KEY,
+        diagnosis_id TEXT,
+        target_url TEXT,
+        title TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'beginner',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ai_sessions_updated
+        ON ai_sessions (updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_ai_sessions_diag
+        ON ai_sessions (diagnosis_id);
+    `);
+
+    const cols = db.prepare("PRAGMA table_info(ai_conversations)").all();
+    const hasSessionId = cols.some((c) => c.name === "session_id");
+    if (!hasSessionId) {
+      db.exec("ALTER TABLE ai_conversations ADD COLUMN session_id TEXT;");
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS idx_ai_conv_session ON ai_conversations (session_id, created_at ASC);");
+    db.exec("PRAGMA user_version = 2;");
+    version = 2;
+  }
 }
 
 function classifyStatus(diagnosis) {
@@ -618,24 +646,140 @@ function getDueMonitors() {
     .all(nowIso);
 }
 
-function appendChatMessage(diagnosisId, role, mode, content, evidence = null) {
-  if (!diagnosisId) return null;
+function createChatSession({ diagnosisId = null, targetUrl = null, title = "New conversation", mode = "beginner" } = {}) {
+  const db = getDb();
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const safeTitle = String(title || "New conversation").trim().slice(0, 120) || "New conversation";
+  db.prepare(`
+    INSERT INTO ai_sessions (id, diagnosis_id, target_url, title, mode, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(id, diagnosisId || null, targetUrl || null, safeTitle, mode || "beginner", now, now);
+  return {
+    id,
+    diagnosisId: diagnosisId || null,
+    targetUrl: targetUrl || null,
+    title: safeTitle,
+    mode: mode || "beginner",
+    messageCount: 0,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function getChatSessionById(sessionId) {
+  if (!sessionId) return null;
+  const db = getDb();
+  const r = db.prepare(`
+    SELECT s.*, (SELECT COUNT(*) FROM ai_conversations c WHERE c.session_id = s.id) AS message_count
+    FROM ai_sessions s WHERE s.id = ?
+  `).get(sessionId);
+  if (!r) return null;
+  return {
+    id: r.id,
+    diagnosisId: r.diagnosis_id,
+    targetUrl: r.target_url,
+    title: r.title,
+    mode: r.mode,
+    messageCount: Number(r.message_count || 0),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+function listChatSessions(limit = 40) {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 40));
+  return db.prepare(`
+    SELECT s.*, (SELECT COUNT(*) FROM ai_conversations c WHERE c.session_id = s.id) AS message_count
+    FROM ai_sessions s
+    ORDER BY s.updated_at DESC
+    LIMIT ?
+  `).all(safeLimit).map((r) => ({
+    id: r.id,
+    diagnosisId: r.diagnosis_id,
+    targetUrl: r.target_url,
+    title: r.title,
+    mode: r.mode,
+    messageCount: Number(r.message_count || 0),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  }));
+}
+
+function updateChatSession(sessionId, patch = {}) {
+  const db = getDb();
+  const existing = getChatSessionById(sessionId);
+  if (!existing) return null;
+  const title = typeof patch.title === "string" && patch.title.trim()
+    ? patch.title.trim().slice(0, 120)
+    : existing.title;
+  const mode = typeof patch.mode === "string" ? patch.mode : existing.mode;
+  const diagnosisId = patch.diagnosisId !== undefined ? patch.diagnosisId : existing.diagnosisId;
+  const targetUrl = patch.targetUrl !== undefined ? patch.targetUrl : existing.targetUrl;
+  const updatedAt = new Date().toISOString();
+  db.prepare(`
+    UPDATE ai_sessions SET title = ?, mode = ?, diagnosis_id = ?, target_url = ?, updated_at = ? WHERE id = ?
+  `).run(title, mode, diagnosisId || null, targetUrl || null, updatedAt, sessionId);
+  return getChatSessionById(sessionId);
+}
+
+function clearSessionMessages(sessionId) {
+  if (!sessionId) return 0;
+  const db = getDb();
+  const result = db.prepare("DELETE FROM ai_conversations WHERE session_id = ?").run(sessionId);
+  db.prepare("UPDATE ai_sessions SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), sessionId);
+  return result.changes;
+}
+
+function deleteChatSession(sessionId) {
+  if (!sessionId) return false;
+  const db = getDb();
+  db.prepare("DELETE FROM ai_conversations WHERE session_id = ?").run(sessionId);
+  const result = db.prepare("DELETE FROM ai_sessions WHERE id = ?").run(sessionId);
+  return result.changes > 0;
+}
+
+function appendChatMessage(diagnosisId, role, mode, content, evidence = null, sessionId = null) {
+  if (!diagnosisId && !sessionId) return null;
   const db = getDb();
   const id = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   db.prepare(`
-    INSERT INTO ai_conversations (id, diagnosis_id, role, mode, content, evidence_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO ai_conversations (id, diagnosis_id, session_id, role, mode, content, evidence_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
-    diagnosisId,
+    diagnosisId || "__general__",
+    sessionId || null,
     role,
     mode || "simple",
     content,
     evidence ? JSON.stringify(evidence) : null,
     createdAt
   );
-  return { id, diagnosisId, role, mode, content, evidence, createdAt };
+  if (sessionId) {
+    db.prepare("UPDATE ai_sessions SET updated_at = ? WHERE id = ?").run(createdAt, sessionId);
+  }
+  return { id, diagnosisId: diagnosisId || null, sessionId: sessionId || null, role, mode, content, evidence, createdAt };
+}
+
+function getSessionMessages(sessionId) {
+  if (!sessionId) return [];
+  const db = getDb();
+  return db
+    .prepare("SELECT * FROM ai_conversations WHERE session_id = ? ORDER BY created_at ASC LIMIT 120")
+    .all(sessionId)
+    .map((r) => ({
+      id: r.id,
+      diagnosisId: r.diagnosis_id === "__general__" ? null : r.diagnosis_id,
+      sessionId: r.session_id,
+      role: r.role,
+      mode: r.mode,
+      content: r.content,
+      evidence: r.evidence_json ? JSON.parse(r.evidence_json) : null,
+      createdAt: r.created_at
+    }));
 }
 
 function getChatMessages(diagnosisId) {
@@ -647,6 +791,7 @@ function getChatMessages(diagnosisId) {
     .map((r) => ({
       id: r.id,
       diagnosisId: r.diagnosis_id,
+      sessionId: r.session_id || null,
       role: r.role,
       mode: r.mode,
       content: r.content,
@@ -665,16 +810,22 @@ function deleteDiagnosis(id) {
 
 module.exports = {
   appendChatMessage,
+  clearSessionMessages,
   closeDb,
+  createChatSession,
+  deleteChatSession,
   deleteDiagnosis,
   deleteMonitor,
   getChatMessages,
+  getChatSessionById,
   getDashboardStats,
   getDb,
   getDiagnosisById,
   getDueMonitors,
   getSameTargetHistory,
+  getSessionMessages,
   listAnomalyAlerts,
+  listChatSessions,
   listDiagnoses,
   listDistinctTargets,
   listMonitors,
@@ -682,6 +833,7 @@ module.exports = {
   saveAnomalyAlerts,
   saveDiagnosis,
   setMonitorEnabled,
+  updateChatSession,
   updateDiagnosisExtras,
   updateMonitorRun,
   upsertMonitor

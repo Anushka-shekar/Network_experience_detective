@@ -5,7 +5,9 @@ import DiagnosisForm from "../components/DiagnosisForm";
 import DiagnosisResult from "../components/DiagnosisResult";
 import InvestigationProgress from "../components/InvestigationProgress";
 import NetworkIntelligence from "../components/NetworkIntelligence";
+import AiAssistantPage from "./AiAssistantPage";
 import HistoryPage from "./HistoryPage";
+import LearnNedPage from "./LearnNedPage";
 import MonitoringPage from "./MonitoringPage";
 import OverviewPage from "./OverviewPage";
 
@@ -30,6 +32,16 @@ const VIEW_TITLES = {
     title: "Predictive Monitoring & Anomalies",
     subtitle: "Schedule recurring checks and review statistical baseline deviations."
   },
+  learn: {
+    badge: "Learning Center",
+    title: "Learn NED & Computer Networks",
+    subtitle: "Understand how NED investigates slow applications, core networking concepts, and how to read results."
+  },
+  assistant: {
+    badge: "Conversational AI",
+    title: "NED AI Assistant",
+    subtitle: "Ask dynamic follow-up questions about an active investigation or learn Computer Networks interactively."
+  },
   settings: {
     badge: "Platform Configuration",
     title: "Diagnostics & AI Configuration",
@@ -53,6 +65,7 @@ export default function Dashboard({
   networkHealth,
   stageState,
   onAnalyze,
+  onAskAi,
   onCancelInvestigation,
   onFiltersChange,
   onNavigate,
@@ -132,7 +145,7 @@ export default function Dashboard({
             />
             <div className="grid gap-5 xl:grid-cols-3">
               <div className="space-y-5 xl:col-span-2">
-                <DiagnosisResult result={latestResult} />
+                <DiagnosisResult result={latestResult} onAskAi={onAskAi} />
                 <NetworkIntelligence intelligence={latestResult?.intelligence} />
               </div>
               <div className="xl:col-span-1">
@@ -153,6 +166,19 @@ export default function Dashboard({
 
         {activeView === "monitoring" && (
           <MonitoringPage onOpenDiagnosisById={onOpenDiagnosisById} />
+        )}
+
+        {activeView === "learn" && (
+          <LearnNedPage onNavigate={onNavigate} />
+        )}
+
+        {activeView === "assistant" && (
+          <AiAssistantPage
+            aiStatus={aiStatus}
+            activeDiagnosis={latestResult}
+            onSelectDiagnosis={onOpenDiagnosis}
+            onNavigate={onNavigate}
+          />
         )}
 
         {activeView === "settings" && (

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -99,7 +100,7 @@ function networkHealthMeaning(status) {
   }
 }
 
-export default function DiagnosisResult({ result }) {
+export default function DiagnosisResult({ result, onAskAi }) {
   if (!result) {
     return (
       <div className="panel flex min-h-[190px] flex-col items-center justify-center px-6 text-center">
@@ -200,6 +201,16 @@ export default function DiagnosisResult({ result }) {
             </span>
             {result.id && (
               <div className="no-print flex items-center gap-1.5">
+                {onAskAi && (
+                  <button
+                    type="button"
+                    onClick={() => onAskAi(result)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent transition hover:bg-accent/20"
+                  >
+                    <Bot size={12} />
+                    Ask NED AI
+                  </button>
+                )}
                 <a
                   href={getInvestigationReportUrl(result.id, "pdf")}
                   className="inline-flex items-center gap-1 rounded-lg border border-line bg-elevated px-2.5 py-1 text-[11px] text-ink transition hover:border-accent/40"

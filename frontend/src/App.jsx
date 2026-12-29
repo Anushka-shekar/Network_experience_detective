@@ -372,6 +372,11 @@ export default function App() {
     }
   }
 
+  function handleAskAi(diagnosis) {
+    if (diagnosis) setActiveDiagnosis(diagnosis);
+    setActiveView("assistant");
+  }
+
   function navigate(view) {
     setActiveView(view);
     if (view === "investigate") {
@@ -407,6 +412,7 @@ export default function App() {
         networkHealth={activeDiagnosis?.networkHealth || networkHealth}
         stageState={stageState}
         onAnalyze={handleAnalyze}
+        onAskAi={handleAskAi}
         onCancelInvestigation={handleCancelInvestigation}
         onFiltersChange={(next) => {
           setDashboardFilters(next);

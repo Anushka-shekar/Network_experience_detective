@@ -425,3 +425,57 @@ test("HTTP/3 probe reports honest skipCategory and preserves Alt-Svc advertiseme
     assert.ok(res.reason.length > 0);
   }
 });
+
+test("AI chat sessions persist in SQLite, support standalone general learning mode, and refuse fake LLM replies when allowFallback is false", async () => {
+  // Create a general networking chat session (no investigation attached)
+  const createRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/ai/sessions",
+    body: { mode: "beginner", title: "Learning DNS" }
+  });
+  assert.equal(createRes.status, 201);
+  const session = JSON.parse(createRes.bodyText);
+  assert.equal(session.diagnosisId, null);
+  assert.equal(session.title, "Learning DNS");
+
+  // Strict LLM-only mode (allowFallback: false) must NOT fabricate a fake AI reply when AI_PROVIDER=none
+  const strictRes = await invokeApp(app, {
+    method: "POST",
+    url: "/api/ai/chat",
+    body: {
+      sessionId: session.id,
+      question: "Explain TCP slow start",
+      mode: "technical",
+      allowFallback: false
+    }
+  });
+  assert.equal(strictRes.status, 200);
+  const strictBody = JSON.parse(strictRes.bodyText);
+  assert.equal(strictBody.available, false);
+  assert.equal(strictBody.providerConfigured, false);
+  assert.match(strictBody.message, /AI_PROVIDER=none/i);
+
+  // List sessions includes our session
+  const listRes = await invokeApp(app, { url: "/api/ai/sessions" });
+  assert.equal(listRes.status, 200);
+  const listed = JSON.parse(listRes.bodyText).items;
+  assert.ok(listed.some((s) => s.id === session.id));
+
+  // Clear messages & delete session
+  const clearRes = await invokeApp(app, {
+    method: "DELETE",
+    url: `/api/ai/sessions/${session.id}/messages`
+  });
+  assert.equal(clearRes.status, 200);
+
+  const delRes = await invokeApp(app, {
+    method: "DELETE",
+    url: `/api/ai/sessions/${session.id}`
+  });
+  assert.equal(delRes.status, 200);
+  assert.equal(JSON.parse(delRes.bodyText).deleted, true);
+
+  // Missing session returns 404
+  const missingRes = await invokeApp(app, { url: `/api/ai/sessions/${session.id}/messages` });
+  assert.equal(missingRes.status, 404);
+});
