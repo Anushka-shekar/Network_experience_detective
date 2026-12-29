@@ -1,5 +1,5 @@
 import { Link2, LoaderCircle, Play, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 const SAMPLE_TARGETS = [
   "https://example.com",
@@ -14,6 +14,10 @@ export default function DiagnosisForm({ onAnalyze, loading, initialUrl = "" }) {
   const [pingCount, setPingCount] = useState(4);
   const [maxHops, setMaxHops] = useState(12);
   const [includeRemote, setIncludeRemote] = useState(false);
+
+  useEffect(() => {
+    if (initialUrl) setUrl(initialUrl);
+  }, [initialUrl]);
 
   function validateAndSubmit(targetValue) {
     setValidationError("");

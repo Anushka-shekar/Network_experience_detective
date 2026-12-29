@@ -144,12 +144,12 @@ export default function OverviewPage({
         />
         <MetricCard
           loading={loading}
-          label="Avg TTFB & Host Health"
-          value={fmtMs(averages.ttfbMs)}
-          detail={`Host pre-check: ${networkHealth?.status || "Checking…"}`}
-          tooltip="Average Time to First Byte plus the backend host's connectivity pre-check status."
+          label="Avg Health & Host Status"
+          value={averages.healthScore != null ? `${averages.healthScore}/100` : "—"}
+          detail={`Avg TTFB: ${fmtMs(averages.ttfbMs)} · Host: ${networkHealth?.status || "Checking…"}`}
+          tooltip="Average explainable network health score across recent stored runs (withheld when evidence is insufficient) plus the host connectivity pre-check status."
           icon={ShieldCheck}
-          accent={networkHealth?.status === "Healthy" ? "mint" : "amber"}
+          accent={averages.healthScore != null && averages.healthScore < 60 ? "rose" : networkHealth?.status === "Healthy" ? "mint" : "amber"}
         />
       </section>
 

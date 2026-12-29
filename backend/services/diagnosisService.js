@@ -269,15 +269,16 @@ async function queryRemoteProbeAgent(targetUrl, signal) {
   }
 
   try {
-    validateTargetUrl(remoteUrl);
+    const validatedRemote = validateTargetUrl(remoteUrl);
+    await resolvePublicTarget(validatedRemote.hostname);
     const headers = { "Content-Type": "application/json" };
     if (process.env.NED_REMOTE_PROBE_TOKEN) {
       headers.Authorization = `Bearer ${process.env.NED_REMOTE_PROBE_TOKEN}`;
     }
     const resp = await axios.post(
-      remoteUrl,
+      validatedRemote.url.href,
       { url: targetUrl },
-      { timeout: 15000, signal, headers }
+      { timeout: 15000, maxRedirects: 0, signal, headers }
     );
     return {
       configured: true,

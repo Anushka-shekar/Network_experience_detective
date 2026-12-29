@@ -9,7 +9,7 @@ const {
   saveDiagnosis,
   updateMonitorRun
 } = require("./dbService");
-const { validateTargetUrl } = require("./ipSafety");
+const { resolvePublicTarget, validateTargetUrl } = require("./ipSafety");
 
 let schedulerTimer = null;
 let runningCycle = false;
@@ -47,8 +47,10 @@ async function dispatchWebhookAlerts(diagnosisId, targetUrl, anomalies) {
   const alerts = listAnomalyAlerts({ targetUrl, limit: anomalies.length });
 
   try {
+    const validated = validateTargetUrl(webhookUrl);
+    await resolvePublicTarget(validated.hostname);
     await axios.post(
-      webhookUrl,
+      validated.url.href,
       {
         event: "ned.anomaly_detected",
         diagnosisId,
@@ -56,7 +58,7 @@ async function dispatchWebhookAlerts(diagnosisId, targetUrl, anomalies) {
         detectedAt: new Date().toISOString(),
         anomalies
       },
-      { timeout: 5000 }
+      { timeout: 5000, maxRedirects: 0 }
     );
     for (const a of alerts.filter((x) => x.diagnosisId === diagnosisId)) {
       markAlertNotified(a.id, "webhook");

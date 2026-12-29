@@ -16,6 +16,7 @@ const {
   getDashboard,
   getHistory,
   getHistoryItem,
+  getInvestigationReport,
   removeHistoryItem
 } = require("../controllers/historyController");
 const {
@@ -57,6 +58,7 @@ router.get("/history", apiLimiter, getHistory);
 router.get("/history/compare", apiLimiter, compareRuns);
 router.get("/history/export", apiLimiter, exportHistory);
 router.get("/history/:id", apiLimiter, getHistoryItem);
+router.get("/history/:id/report", apiLimiter, getInvestigationReport);
 router.delete("/history/:id", apiLimiter, removeHistoryItem);
 router.get("/anomalies", apiLimiter, getAnomalies);
 

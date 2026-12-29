@@ -46,6 +46,7 @@ export default function App() {
   const [activeDiagnosis, setActiveDiagnosis] = useState(null);
   const [loading, setLoading] = useState(false);
   const [investigating, setInvestigating] = useState(false);
+  const [investigationError, setInvestigationError] = useState("");
   const [stageState, setStageState] = useState({});
   const [jobMeta, setJobMeta] = useState(null);
   const [backendOnline, setBackendOnline] = useState(false);
@@ -220,6 +221,7 @@ export default function App() {
     };
 
     setLoading(true);
+    setInvestigationError("");
     setActiveView("investigate");
     const startedAt = new Date().toISOString();
     setJobMeta({ jobId: null, status: "RUNNING", startedAt });
@@ -340,17 +342,21 @@ export default function App() {
   async function handleRunAiInvestigation(diagnosis) {
     if (!diagnosis) return;
     setInvestigating(true);
+    setInvestigationError("");
     try {
       const report = await investigateDiagnosisApi(diagnosis);
       setActiveDiagnosis((prev) => (prev ? { ...prev, investigationReport: report } : prev));
-    } catch {
-      // Keep existing diagnosis view intact
+    } catch (err) {
+      setInvestigationError(
+        err.response?.data?.error || err.message || "AI deep check could not be completed."
+      );
     } finally {
       setInvestigating(false);
     }
   }
 
   function handleOpenDiagnosis(record) {
+    setInvestigationError("");
     setActiveDiagnosis(record);
     setStageState(record?.investigationMeta?.nodes || {});
     setJobMeta(record?.investigationMeta || null);
@@ -394,6 +400,7 @@ export default function App() {
         dashboardStats={dashboardStats}
         historyRefreshToken={historyRefreshToken}
         investigating={investigating}
+        investigationError={investigationError}
         jobMeta={jobMeta}
         latestResult={activeDiagnosis}
         loading={loading}

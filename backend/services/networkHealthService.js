@@ -31,9 +31,22 @@ function getInterfaces() {
 
 async function getDefaultGateway(signal) {
   if (process.platform !== "win32") {
+    try {
+      const { stdout } = await execFileAsync(
+        "ip",
+        ["route", "show", "default"],
+        { timeout: 2000, maxBuffer: 32 * 1024, signal }
+      );
+      const match = stdout.match(/default via (\d{1,3}(?:\.\d{1,3}){3})/);
+      if (match) {
+        return { address: match[1], error: null, source: "ip route" };
+      }
+    } catch {
+      // Fall through to unavailable
+    }
     return {
       address: null,
-      error: "Default gateway detection is implemented for Windows."
+      error: "Default gateway could not be read on this platform."
     };
   }
 

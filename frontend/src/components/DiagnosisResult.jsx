@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
+  FileJson,
   Globe2,
   Laptop,
   Layers,
@@ -12,7 +14,9 @@ import {
   ShieldCheck,
   XCircle
 } from "lucide-react";
+import { getInvestigationReportUrl } from "../services/api";
 import InfoTooltip from "./InfoTooltip";
+import RequestWaterfall from "./RequestWaterfall";
 
 function formatTimestamp(timestamp) {
   if (!timestamp) return "—";
@@ -165,20 +169,54 @@ export default function DiagnosisResult({ result }) {
             <p className="text-sm font-semibold text-ink">Target Diagnostic Summary</p>
             <p className="mt-1 break-all font-mono-ui text-xs text-muted">{result.targetUrl}</p>
           </div>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
-              httpClass === 2
-                ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-400"
-                : httpClass === 3
-                  ? "border-sky-400/30 bg-sky-400/10 text-sky-400"
-                  : httpClass === 4
-                    ? "border-amber-400/30 bg-amber-400/10 text-amber-400"
-                    : "border-rose-400/30 bg-rose-400/10 text-rose-400"
-            }`}
-          >
-            {httpClass >= 2 && httpClass <= 5 ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-            {responseLabel}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {result.intelligence?.healthScore?.available && (
+              <span
+                className={`rounded-full border px-3 py-1 font-mono-ui text-xs font-semibold ${
+                  result.intelligence.healthScore.score >= 85
+                    ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-400"
+                    : result.intelligence.healthScore.score >= 60
+                      ? "border-amber-400/30 bg-amber-400/10 text-amber-400"
+                      : "border-rose-400/30 bg-rose-400/10 text-rose-400"
+                }`}
+                title="Explainable score derived from measured metrics and configured thresholds"
+              >
+                Health {result.intelligence.healthScore.score}/100 ({result.intelligence.healthScore.grade})
+              </span>
+            )}
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                httpClass === 2
+                  ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-400"
+                  : httpClass === 3
+                    ? "border-sky-400/30 bg-sky-400/10 text-sky-400"
+                    : httpClass === 4
+                      ? "border-amber-400/30 bg-amber-400/10 text-amber-400"
+                      : "border-rose-400/30 bg-rose-400/10 text-rose-400"
+              }`}
+            >
+              {httpClass >= 2 && httpClass <= 5 ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+              {responseLabel}
+            </span>
+            {result.id && (
+              <div className="no-print flex items-center gap-1.5">
+                <a
+                  href={getInvestigationReportUrl(result.id, "pdf")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-elevated px-2.5 py-1 text-[11px] text-ink transition hover:border-accent/40"
+                >
+                  <Download size={12} />
+                  PDF
+                </a>
+                <a
+                  href={getInvestigationReportUrl(result.id, "json")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-elevated px-2.5 py-1 text-[11px] text-ink transition hover:border-accent/40"
+                >
+                  <FileJson size={12} />
+                  JSON
+                </a>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="grid gap-0 sm:grid-cols-2 lg:grid-cols-5">
@@ -189,6 +227,11 @@ export default function DiagnosisResult({ result }) {
             {httpClass === 3 && (
               <p className="mt-1.5 break-all text-[11px] text-sky-400">
                 Location: {http.location || "No Location header"}
+                {http.redirectSafety && !http.redirectSafety.safe && (
+                  <span className="ml-1 rounded bg-rose-400/15 px-1.5 py-0.5 text-[10px] text-rose-400">
+                    Blocked target ({http.redirectSafety.reason})
+                  </span>
+                )}
               </p>
             )}
           </div>
@@ -227,6 +270,8 @@ export default function DiagnosisResult({ result }) {
           </div>
         </div>
       </section>
+
+      <RequestWaterfall result={result} />
 
       <ExpandablePanel
         title="DNS, TCP & TLS Connection Phases"
@@ -307,7 +352,7 @@ export default function DiagnosisResult({ result }) {
             </p>
             <p className="mt-1 break-words text-[11px] text-subtle">
               {tls.certificate
-                ? `Cert CN: ${tls.certificate.subject?.CN || "—"} · Issuer: ${tls.certificate.issuer?.O || tls.certificate.issuer?.CN || "—"} · Valid to ${tls.certificate.validTo}`
+                ? `Cert CN: ${tls.certificate.subject?.CN || "—"} · Issuer: ${tls.certificate.issuer?.O || tls.certificate.issuer?.CN || "—"} · Valid to ${tls.certificate.validTo}${tls.certificate.daysUntilExpiry != null ? ` (${tls.certificate.daysUntilExpiry}d left)` : ""}`
                 : "TLS certificate details unavailable."}
             </p>
           </div>

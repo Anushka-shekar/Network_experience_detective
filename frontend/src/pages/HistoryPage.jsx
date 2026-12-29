@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   Download,
   ExternalLink,
+  FileJson,
   Printer,
   Search,
   Trash2
@@ -11,7 +13,8 @@ import {
   compareRuns,
   deleteHistoryItem,
   getExportUrl,
-  getHistory
+  getHistory,
+  getInvestigationReportUrl
 } from "../services/api";
 
 export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
@@ -26,6 +29,7 @@ export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
   const [selectedIds, setSelectedIds] = useState([]);
   const [comparison, setComparison] = useState(null);
   const [compareError, setCompareError] = useState("");
+  const [loadError, setLoadError] = useState("");
 
   const loadHistory = useCallback(async () => {
     setLoading(true);
@@ -39,8 +43,10 @@ export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
       });
       setItems(data.items || []);
       setTotal(data.total || 0);
-    } catch {
+      setLoadError("");
+    } catch (err) {
       setItems([]);
+      setLoadError(err.response?.data?.error || err.message || "Could not load investigation history.");
     } finally {
       setLoading(false);
     }
@@ -72,11 +78,12 @@ export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
 
   async function handleDelete(id) {
     try {
+      setLoadError("");
       await deleteHistoryItem(id);
       setSelectedIds((prev) => prev.filter((x) => x !== id));
       await loadHistory();
-    } catch {
-      // ignore
+    } catch (err) {
+      setLoadError(err.response?.data?.error || err.message || "Failed to delete investigation record.");
     }
   }
 
@@ -92,11 +99,28 @@ export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
           </div>
           <div className="flex flex-wrap gap-2">
             <a
-              href={getExportUrl({ search, status }, "csv")}
+              href={getExportUrl({
+                search,
+                status,
+                from: from ? new Date(`${from}T00:00:00`).toISOString() : undefined,
+                to: to ? new Date(`${to}T23:59:59`).toISOString() : undefined
+              }, "csv")}
               className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs text-ink hover:border-accent/40"
             >
               <Download size={13} />
               Export CSV
+            </a>
+            <a
+              href={getExportUrl({
+                search,
+                status,
+                from: from ? new Date(`${from}T00:00:00`).toISOString() : undefined,
+                to: to ? new Date(`${to}T23:59:59`).toISOString() : undefined
+              }, "json")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs text-ink hover:border-accent/40"
+            >
+              <FileJson size={13} />
+              Export JSON
             </a>
             <button
               type="button"
@@ -104,7 +128,7 @@ export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
               className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs text-ink hover:border-accent/40"
             >
               <Printer size={13} />
-              Print / PDF
+              Print View
             </button>
           </div>
         </div>
@@ -179,6 +203,7 @@ export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
           </div>
         )}
         {compareError && <p className="mt-2 text-xs text-rose-400">{compareError}</p>}
+        {loadError && <p role="alert" className="mt-2 text-xs text-rose-400">{loadError}</p>}
       </section>
 
       {comparison && (
@@ -193,6 +218,13 @@ export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
               </p>
             </div>
           </div>
+
+          {comparison.sameTarget === false && comparison.limitationNote && (
+            <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-400">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <span>{comparison.limitationNote}</span>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full min-w-[540px] text-left text-xs">
@@ -293,6 +325,14 @@ export default function HistoryPage({ onOpenDiagnosis, refreshToken }) {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          <a
+                            href={getInvestigationReportUrl(item.id, "pdf")}
+                            title="Download PDF report"
+                            className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-2 py-1 text-[11px] text-subtle hover:border-accent/40 hover:text-ink"
+                          >
+                            <Download size={12} />
+                            PDF
+                          </a>
                           <button
                             type="button"
                             onClick={() => onOpenDiagnosis(item)}

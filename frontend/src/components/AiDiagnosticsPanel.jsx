@@ -11,7 +11,8 @@ import {
 export default function AiDiagnosticsPanel({
   diagnosis,
   onRunInvestigation,
-  investigating
+  investigating,
+  investigationError
 }) {
   const [level, setLevel] = useState("simple");
   const ai = diagnosis?.aiExplanation;
@@ -92,6 +93,12 @@ export default function AiDiagnosticsPanel({
           </button>
         </div>
       </div>
+
+      {investigationError && (
+        <p role="alert" className="rounded-lg border border-rose-400/30 bg-rose-400/10 px-3 py-2 text-xs text-rose-400">
+          {investigationError}
+        </p>
+      )}
 
       {ai?.providerMessage && !ai.aiEnhanced && (
         <p className="rounded-lg border border-line bg-elevated px-3 py-2 text-[11px] text-muted">

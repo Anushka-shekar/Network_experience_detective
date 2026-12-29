@@ -11,7 +11,7 @@ let cachedHttp3Support = null;
 async function checkCurlHttp3Capability() {
   if (cachedHttp3Support !== null) return cachedHttp3Support;
 
-  const curlBin = process.env.NED_HTTP3_CURL_PATH || "curl.exe";
+  const curlBin = process.env.NED_HTTP3_CURL_PATH || (process.platform === "win32" ? "curl.exe" : "curl");
   try {
     const { stdout } = await execFileAsync(curlBin, ["--version"], {
       timeout: 2000,
@@ -268,7 +268,7 @@ async function probeHttp3(url, selectedAddress, port, altSvcHeader, options = {}
         "--max-time",
         "6",
         "--output",
-        "NUL",
+        process.platform === "win32" ? "NUL" : "/dev/null",
         "--write-out",
         "%{http_code} %{time_total}",
         "--resolve",

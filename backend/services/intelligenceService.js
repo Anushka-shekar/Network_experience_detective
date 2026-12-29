@@ -610,6 +610,36 @@ function createRootCauses(diagnosis, metrics, bottlenecks, anomalies) {
     });
   }
 
+  if (diagnosis?.tls?.certificate?.expired === true && !causes.some((c) => c.category === "tls_failure")) {
+    causes.push({
+      category: "tls_cert_expired",
+      issue: "TLS certificate has expired",
+      severity: "High",
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "tlsCertValidTo", value: diagnosis.tls.certificate.validTo || "expired", unit: "", threshold: "valid" }
+      ],
+      alternativeExplanations: ["Verify local system clock accuracy."],
+      evidence: `Certificate expired on ${diagnosis.tls.certificate.validTo || "unknown date"}.`,
+      explanation: "The server presented an expired X.509 certificate.",
+      nextStep: "Renew and deploy a valid TLS certificate on the target server."
+    });
+  } else if (diagnosis?.tls?.certificate?.expiringSoon === true) {
+    causes.push({
+      category: "tls_cert_expiring",
+      issue: "TLS certificate expiring soon",
+      severity: "Medium",
+      confidence: "High",
+      supportingMeasurements: [
+        { metric: "tlsCertDaysRemaining", value: diagnosis.tls.certificate.daysUntilExpiry, unit: "days", threshold: 30 }
+      ],
+      alternativeExplanations: ["Automated certificate renewal (e.g., ACME/Let's Encrypt) may renew shortly before expiration."],
+      evidence: `Certificate expires in ${diagnosis.tls.certificate.daysUntilExpiry} day(s) (${diagnosis.tls.certificate.validTo || ""}).`,
+      explanation: "The server TLS certificate is within 30 days of expiring.",
+      nextStep: "Confirm automated certificate renewal is working properly."
+    });
+  }
+
   for (const item of bottlenecks) {
     causes.push({
       category: item.category,
@@ -728,6 +758,221 @@ function computeBaselines(priorDiagnoses) {
   return baselines;
 }
 
+function classifyObservationType(category) {
+  if (["dns_failure", "tcp_failure", "tls_failure", "http_server_error", "http_client_error", "http_redirect", "invalid_url"].includes(category)) {
+    return "confirmed_observation";
+  }
+  if (["insufficient_data", "network_health_issue", "no_clear_bottleneck"].includes(category)) {
+    return "inconclusive";
+  }
+  return "possible_cause";
+}
+
+function detectRouteChanges(currentTraceroute, priorDiagnoses = []) {
+  const currentHops = Array.isArray(currentTraceroute?.hops)
+    ? currentTraceroute.hops
+        .filter((h) => !h.timeout && h.ipAddress)
+        .sort((a, b) => Number(a.hop) - Number(b.hop))
+    : [];
+
+  if (!currentHops.length) {
+    return {
+      compared: false,
+      changed: null,
+      reason: "Current run has no responding traceroute hops to compare."
+    };
+  }
+
+  const previous = priorDiagnoses.find((d) =>
+    Array.isArray(d?.traceroute?.hops) &&
+    d.traceroute.hops.some((h) => !h.timeout && h.ipAddress)
+  );
+
+  if (!previous) {
+    return {
+      compared: false,
+      changed: null,
+      reason: "No earlier same-target run with responding traceroute hops is available."
+    };
+  }
+
+  const prevHops = previous.traceroute.hops
+    .filter((h) => !h.timeout && h.ipAddress)
+    .sort((a, b) => Number(a.hop) - Number(b.hop));
+
+  const currentIps = currentHops.map((h) => h.ipAddress);
+  const prevIps = prevHops.map((h) => h.ipAddress);
+  const currentSet = new Set(currentIps);
+  const prevSet = new Set(prevIps);
+
+  const addedHops = currentIps.filter((ip) => !prevSet.has(ip));
+  const removedHops = prevIps.filter((ip) => !currentSet.has(ip));
+  const changed = addedHops.length > 0 || removedHops.length > 0;
+
+  return {
+    compared: true,
+    changed,
+    previousCheckedAt: previous.checkedAt || previous.timestamp || null,
+    addedHops,
+    removedHops,
+    summary: changed
+      ? `Observed path differs from prior run (${addedHops.length} new hop IP(s), ${removedHops.length} hop IP(s) no longer seen). Route changes alone do not confirm a fault.`
+      : "Responding traceroute hop IPs match the prior same-target run."
+  };
+}
+
+function identifyPrimaryBottleneck(bottlenecks = [], rootCauses = []) {
+  const highFailure = rootCauses.find((c) =>
+    ["dns_failure", "tcp_failure", "tls_failure", "http_timeout", "http_connection_error", "http_server_error", "internet_connectivity"].includes(c.category)
+  );
+  if (highFailure) {
+    return {
+      category: highFailure.category,
+      issue: highFailure.issue,
+      severity: highFailure.severity,
+      confidence: highFailure.confidence,
+      evidence: highFailure.evidence,
+      source: "failure"
+    };
+  }
+
+  if (!bottlenecks.length) return null;
+
+  const ranked = [...bottlenecks].sort((a, b) => {
+    const ratioA = a.threshold > 0 ? a.measuredValue / a.threshold : 0;
+    const ratioB = b.threshold > 0 ? b.measuredValue / b.threshold : 0;
+    return ratioB - ratioA;
+  });
+
+  const top = ranked[0];
+  return {
+    category: top.category,
+    issue: top.issue,
+    severity: top.severity,
+    confidence: top.confidence,
+    measuredValue: top.measuredValue,
+    unit: top.unit,
+    threshold: top.threshold,
+    evidence: top.evidence,
+    source: "threshold"
+  };
+}
+
+function computeHealthScore(diagnosis, metrics, bottlenecks = [], anomalies = [], rootCauses = []) {
+  const measurableKeys = [
+    "dnsMs",
+    "tcpMs",
+    "tlsMs",
+    "ttfbMs",
+    "totalHttpMs",
+    "averageRttMs",
+    "packetLossPercent",
+    "jitterMs"
+  ];
+  const metricsEvaluated = measurableKeys.filter((k) => metrics[k] !== null).length;
+  const hasDefinitiveFailure = rootCauses.some((c) =>
+    ["dns_failure", "tcp_failure", "tls_failure", "http_timeout", "http_connection_error", "http_server_error", "internet_connectivity"].includes(c.category)
+  );
+
+  if (metricsEvaluated < 2 && !hasDefinitiveFailure && metrics.httpStatus === null) {
+    return {
+      available: false,
+      score: null,
+      grade: null,
+      status: "Insufficient Data",
+      metricsEvaluated,
+      deductions: [],
+      reason: "Fewer than 2 measurable metrics were collected and no definitive failure was observed, so a health score is not invented."
+    };
+  }
+
+  let score = 100;
+  const deductions = [];
+  const deduct = (points, reason, category) => {
+    if (points <= 0) return;
+    score = Math.max(0, score - points);
+    deductions.push({ points, reason, category });
+  };
+
+  for (const cause of rootCauses) {
+    if (cause.category === "dns_failure") deduct(45, cause.issue, cause.category);
+    else if (cause.category === "tcp_failure") deduct(45, cause.issue, cause.category);
+    else if (cause.category === "tls_failure") deduct(40, cause.issue, cause.category);
+    else if (cause.category === "http_timeout" || cause.category === "http_connection_error") deduct(40, cause.issue, cause.category);
+    else if (cause.category === "http_server_error") deduct(35, cause.issue, cause.category);
+    else if (cause.category === "http_client_error") deduct(10, `${cause.issue} (HTTP response received, not a network failure)`, cause.category);
+    else if (cause.category === "internet_connectivity") deduct(30, cause.issue, cause.category);
+    else if (cause.category === "network_health_issue" && diagnosis?.networkHealth?.status === "Limited connectivity") {
+      deduct(5, "Host pre-check reported limited connectivity", cause.category);
+    }
+  }
+
+  if (diagnosis?.tls?.certificate?.expired === true) {
+    deduct(35, "TLS certificate has expired", "tls_cert_expired");
+  } else if (diagnosis?.tls?.certificate?.expiringSoon === true) {
+    deduct(10, `TLS certificate expires in ${diagnosis.tls.certificate.daysUntilExpiry} day(s)`, "tls_cert_expiring");
+  }
+
+  for (const b of bottlenecks) {
+    if (b.category === "possible_server_response_delay") continue; // Avoid double-counting ttfbMs
+    const isHigh = b.severity === "High";
+    const weight = ["ttfbMs", "packetLossPercent", "totalHttpMs"].includes(b.category)
+      ? (isHigh ? 20 : 10)
+      : (isHigh ? 14 : 7);
+    deduct(weight, `${b.issue} (${b.measuredValue}${b.unit} vs ${b.threshold}${b.unit} threshold)`, b.category);
+  }
+
+  for (const a of anomalies) {
+    deduct(a.severity === "High" ? 10 : 5, `Anomaly: ${a.issue}`, `anomaly_${a.category}`);
+  }
+
+  const finalScore = Math.max(0, Math.min(100, Math.round(score)));
+  const grade = finalScore >= 90 ? "A" : finalScore >= 75 ? "B" : finalScore >= 60 ? "C" : finalScore >= 40 ? "D" : "F";
+  const status = finalScore >= 90 ? "Healthy" : finalScore >= 75 ? "Good" : finalScore >= 60 ? "Fair" : finalScore >= 40 ? "Degraded" : "Critical";
+
+  return {
+    available: true,
+    score: finalScore,
+    grade,
+    status,
+    metricsEvaluated,
+    deductions,
+    reason: null
+  };
+}
+
+function detectRecurringIssues(currentRootCauses, priorDiagnoses = []) {
+  const recent = priorDiagnoses.slice(0, 5);
+  if (recent.length < 2) return [];
+
+  const counts = new Map();
+  for (const cause of currentRootCauses) {
+    if (["no_clear_bottleneck", "insufficient_data", "invalid_url", "http_redirect"].includes(cause.category)) {
+      continue;
+    }
+    counts.set(cause.category, { issue: cause.issue, count: 1 });
+  }
+
+  for (const run of recent) {
+    const runCategories = new Set(
+      (run?.intelligence?.rootCauses || []).map((c) => c.category).filter(Boolean)
+    );
+    for (const [cat, entry] of counts.entries()) {
+      if (runCategories.has(cat)) entry.count += 1;
+    }
+  }
+
+  return [...counts.entries()]
+    .filter(([, entry]) => entry.count >= 2)
+    .map(([category, entry]) => ({
+      category,
+      issue: entry.issue,
+      occurrences: entry.count,
+      windowSize: recent.length + 1
+    }))
+    .sort((a, b) => b.occurrences - a.occurrences);
+}
+
 function analyzeDiagnosis(diagnosis, history = []) {
   const metrics = readMetrics(diagnosis);
   const target = normalizedTarget(diagnosis?.targetUrl);
@@ -737,7 +982,16 @@ function analyzeDiagnosis(diagnosis, history = []) {
   const bottlenecks = createBottlenecks(diagnosis, metrics);
   const anomalies = createAnomalies(metrics, priorDiagnoses, diagnosis?.checkedAt || new Date().toISOString());
   const networkPath = analyzeNetworkPath(diagnosis?.traceroute);
-  const rootCauses = createRootCauses(diagnosis, metrics, bottlenecks, anomalies);
+  const routeChanges = detectRouteChanges(diagnosis?.traceroute, priorDiagnoses);
+  const rawRootCauses = createRootCauses(diagnosis, metrics, bottlenecks, anomalies);
+  const rootCauses = rawRootCauses.map((cause) => ({
+    ...cause,
+    observationType: cause.observationType || classifyObservationType(cause.category)
+  }));
+  const primaryBottleneck = identifyPrimaryBottleneck(bottlenecks, rootCauses);
+  const healthScore = computeHealthScore(diagnosis, metrics, bottlenecks, anomalies, rootCauses);
+  const recurringIssues = detectRecurringIssues(rootCauses, priorDiagnoses);
+
   const measurementCount = Object.values(metrics)
     .filter((value) => value !== null)
     .length;
@@ -777,10 +1031,16 @@ function analyzeDiagnosis(diagnosis, history = []) {
     targetUrl: target,
     thresholds: config.thresholds,
     metrics,
+    healthScore,
+    primaryBottleneck,
+    recurringIssues,
     baselines: computeBaselines(priorDiagnoses),
     bottlenecks,
     anomalies,
-    networkPath,
+    networkPath: {
+      ...networkPath,
+      routeChanges
+    },
     rootCauses,
     comparison: {
       recordsCompared: priorDiagnoses.length,
@@ -791,7 +1051,8 @@ function analyzeDiagnosis(diagnosis, history = []) {
     notes: [
       "Unavailable measurements are excluded from analysis, not treated as zero.",
       "TTFB and total request duration overlap with other phases and are not added together.",
-      "Intermediate traceroute timeouts or latency increases do not prove a router is faulty."
+      "Intermediate traceroute timeouts or latency increases do not prove a router is faulty.",
+      "Health scores are computed deterministically from configured thresholds and only reported when sufficient measurements exist."
     ]
   };
 }
@@ -799,6 +1060,8 @@ function analyzeDiagnosis(diagnosis, history = []) {
 module.exports = {
   analyzeDiagnosis,
   calculateJitter,
+  computeHealthScore,
+  detectRouteChanges,
   normalizedTarget,
   readMetrics
 };

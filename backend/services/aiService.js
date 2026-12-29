@@ -111,6 +111,22 @@ function sanitizeDiagnosis(diagnosis) {
       : null,
     intelligence: {
       assessment: cleanText(diagnosis.intelligence?.assessment, 300),
+      healthScore: diagnosis.intelligence?.healthScore
+        ? {
+            available: Boolean(diagnosis.intelligence.healthScore.available),
+            score: cleanNumber(diagnosis.intelligence.healthScore.score),
+            grade: cleanText(diagnosis.intelligence.healthScore.grade, 5),
+            status: cleanText(diagnosis.intelligence.healthScore.status, 40)
+          }
+        : null,
+      primaryBottleneck: diagnosis.intelligence?.primaryBottleneck
+        ? {
+            category: cleanText(diagnosis.intelligence.primaryBottleneck.category, 80),
+            issue: cleanText(diagnosis.intelligence.primaryBottleneck.issue, 200),
+            severity: cleanText(diagnosis.intelligence.primaryBottleneck.severity, 30),
+            evidence: cleanText(diagnosis.intelligence.primaryBottleneck.evidence, 400)
+          }
+        : null,
       bottlenecks: Array.isArray(diagnosis.intelligence?.bottlenecks)
         ? diagnosis.intelligence.bottlenecks.slice(0, 20).map((item) => ({
             issue: cleanText(item?.issue, 300),
@@ -269,8 +285,10 @@ async function callProvider(prompt, systemExtra = "") {
         },
         {
           timeout,
-          params: { key: process.env.GEMINI_API_KEY },
-          headers: { "Content-Type": "application/json" }
+          headers: {
+            "x-goog-api-key": process.env.GEMINI_API_KEY,
+            "Content-Type": "application/json"
+          }
         }
       );
 
@@ -343,15 +361,43 @@ function buildDeterministicExplanation(context) {
   } else if (primaryCause?.id === "tls_failure") {
     simpleSummary = "The connection reached the server, but the secure HTTPS lock setup failed. This usually points to an expired or misconfigured security certificate.";
     technicalSummary = `TLS negotiation failed (${primaryCause.evidence}) after TCP setup (${m.tcpMs ?? "unavailable"} ms).`;
-  } else if (primaryCause?.id === "http_client_error" && context.http.statusCode === 404) {
-    simpleSummary = `The connection to the server worked fine, and the server answered with HTTP 404 (page not found). This is not a network or internet problem.`;
-    technicalSummary = `Target returned HTTP ${context.http.statusCode} in ${m.totalHttpMs ?? "unavailable"} ms (DNS: ${m.dnsMs ?? "n/a"} ms, TCP: ${m.tcpMs ?? "n/a"} ms, TTFB: ${m.ttfbMs ?? "n/a"} ms). A 4xx status confirms end-to-end transport and HTTP reachability.`;
+  } else if (primaryCause?.id === "http_client_error") {
+    const code = context.http.statusCode;
+    const meaning = code === 404
+      ? "page not found"
+      : code === 401
+        ? "authentication required"
+        : code === 403
+          ? "access forbidden"
+          : code === 429
+            ? "rate limited"
+            : "client request error";
+    simpleSummary = `The connection to the server worked fine, and the server answered with HTTP ${code} (${meaning}). This is not a network or internet problem.`;
+    technicalSummary = `Target returned HTTP ${code} in ${m.totalHttpMs ?? "unavailable"} ms (DNS: ${m.dnsMs ?? "n/a"} ms, TCP: ${m.tcpMs ?? "n/a"} ms, TTFB: ${m.ttfbMs ?? "n/a"} ms). A 4xx status confirms end-to-end transport and HTTP reachability.`;
+  } else if (primaryCause?.id === "http_redirect") {
+    simpleSummary = `The website answered with an HTTP ${context.http.statusCode} redirect, asking clients to go to another address. Reaching the server worked normally.`;
+    technicalSummary = `Target returned HTTP ${context.http.statusCode} redirect in ${m.totalHttpMs ?? "unavailable"} ms. Evidence: ${primaryCause.evidence || "redirect response"}. A 3xx status confirms DNS, TCP, and HTTP connectivity succeeded.`;
+  } else if (primaryCause?.id === "http_timeout") {
+    simpleSummary = `The server did not send a reply before the request timed out. This can happen if the server is overloaded or the network path dropped traffic.`;
+    technicalSummary = `HTTP request timed out with no status code (${primaryCause.evidence || "timeout"}). TCP measured ${m.tcpMs ?? "n/a"} ms and TLS measured ${m.tlsMs ?? "n/a"} ms. Timeout alone cannot isolate server processing vs network loss.`;
   } else if (primaryCause?.id === "http_server_error") {
     simpleSummary = `Your connection reached the website, but the server reported an internal error (HTTP ${context.http.statusCode}). The problem is on the website's server.`;
     technicalSummary = `Target responded with HTTP ${context.http.statusCode} (TTFB: ${m.ttfbMs ?? "n/a"} ms, Total: ${m.totalHttpMs ?? "n/a"} ms). Network transport completed; failure originates at origin or upstream proxy.`;
   } else if (primaryCause?.id === "possible_server_response_delay" || primaryCause?.id === "ttfbMs") {
     simpleSummary = `Your connection to the server appears relatively fast, so the delay is likely happening while the server prepares its response (TTFB ${m.ttfbMs} ms).`;
     technicalSummary = `TTFB is elevated at ${m.ttfbMs} ms while DNS (${m.dnsMs ?? "n/a"} ms), TCP (${m.tcpMs ?? "n/a"} ms), and TLS (${m.tlsMs ?? "n/a"} ms) remained comparatively low. Potential contributors include server processing, database queries, upstream APIs, or uncached dynamic rendering (${context.cdnCache?.cacheLabel || "cache status unconfirmed"}).`;
+  } else if (primaryCause?.id === "dnsMs") {
+    simpleSummary = `Looking up the website's IP address (DNS) took ${m.dnsMs} ms, which is slower than usual and delays every new visit before the connection even starts.`;
+    technicalSummary = `DNS resolution took ${m.dnsMs} ms (exceeding configured threshold). Subsequent timings: TCP ${m.tcpMs ?? "n/a"} ms, TLS ${m.tlsMs ?? "n/a"} ms, TTFB ${m.ttfbMs ?? "n/a"} ms.`;
+  } else if (primaryCause?.id === "tcpMs") {
+    simpleSummary = `Opening the network connection (TCP) to the server took ${m.tcpMs} ms, suggesting geographic distance, congestion, or slow routing on the path.`;
+    technicalSummary = `TCP handshake duration reached ${m.tcpMs} ms, indicating elevated RTT or SYN/SYN-ACK delay between the probe host and destination IP.`;
+  } else if (primaryCause?.id === "tlsMs") {
+    simpleSummary = `Setting up the encrypted HTTPS connection (TLS) took ${m.tlsMs} ms, adding noticeable delay before the browser can request page data.`;
+    technicalSummary = `TLS handshake measured ${m.tlsMs} ms. Check TLS 1.3 support, certificate chain size, session resumption, and inline inspection proxies.`;
+  } else if (primaryCause?.id === "packetLossPercent" || primaryCause?.id === "jitterMs") {
+    simpleSummary = `The network path showed signs of instability (${m.packetLossPercent ?? 0}% packet loss, ${m.jitterMs ?? "n/a"} ms jitter). Unstable links force retries and make loading feel inconsistent.`;
+    technicalSummary = `ICMP probes measured ${m.packetLossPercent ?? "n/a"}% packet loss and ${m.jitterMs ?? "n/a"} ms jitter (avg RTT ${m.averageRttMs ?? "n/a"} ms). Note: ICMP filtering/rate-limiting can mimic loss; corroborate against TCP/HTTP timings.`;
   } else if (primaryCause?.id === "no_clear_bottleneck") {
     simpleSummary = `The website responded normally across all checks (${measuredParts.slice(0, 4).join(", ")}), with no clear network slowdown found in this test.`;
     technicalSummary = `Measured timings (${measuredParts.join(", ")}) stayed within configured thresholds. HTTP ${context.http.statusCode ?? "n/a"} completed in ${m.totalHttpMs ?? "n/a"} ms. Single-run checks cannot rule out intermittent issues or client-side JS rendering delays.`;

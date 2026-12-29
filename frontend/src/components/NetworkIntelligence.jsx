@@ -238,6 +238,10 @@ export default function NetworkIntelligence({ intelligence }) {
   const bottlenecks = intelligence.bottlenecks || [];
   const anomalies = intelligence.anomalies || [];
   const rootCauses = intelligence.rootCauses || [];
+  const healthScore = intelligence.healthScore || null;
+  const primaryBottleneck = intelligence.primaryBottleneck || null;
+  const recurringIssues = intelligence.recurringIssues || [];
+  const routeChanges = intelligence.networkPath?.routeChanges || null;
 
   return (
     <section className="panel space-y-4 p-5 sm:p-6">
@@ -258,6 +262,69 @@ export default function NetworkIntelligence({ intelligence }) {
         <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-xs text-amber-400">
           {intelligence.error}
         </p>
+      )}
+
+      {healthScore && (
+        <div className="panel-inset grid gap-3 p-4 sm:grid-cols-3">
+          <div className="sm:col-span-1">
+            <p className="text-[10px] uppercase tracking-wider text-muted">Explainable Health Score</p>
+            {healthScore.available ? (
+              <div className="mt-1.5 flex items-baseline gap-2">
+                <span className={`font-mono-ui text-2xl font-semibold ${
+                  healthScore.score >= 85 ? "text-emerald-400" : healthScore.score >= 60 ? "text-amber-400" : "text-rose-400"
+                }`}>
+                  {healthScore.score}
+                </span>
+                <span className="text-xs text-muted">/ 100 · Grade {healthScore.grade} ({healthScore.status})</span>
+              </div>
+            ) : (
+              <p className="mt-1.5 text-xs text-muted">{healthScore.reason || "Insufficient evidence"}</p>
+            )}
+          </div>
+          <div className="sm:col-span-2">
+            <p className="text-[10px] uppercase tracking-wider text-muted">
+              {primaryBottleneck ? "Primary Bottleneck & Score Deductions" : "Score Factors"}
+            </p>
+            {primaryBottleneck && (
+              <p className="mt-1 text-xs text-ink">
+                <strong className="text-amber-400">{primaryBottleneck.issue}:</strong> {primaryBottleneck.evidence}
+              </p>
+            )}
+            {healthScore.deductions?.length > 0 ? (
+              <ul className="mt-1.5 space-y-0.5 text-[11px] text-subtle">
+                {healthScore.deductions.slice(0, 4).map((d, i) => (
+                  <li key={`${d.category}-${i}`}>
+                    <span className="font-mono-ui text-rose-400">-{d.points}</span> {d.reason}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1 text-[11px] text-muted">
+                {healthScore.available
+                  ? "No penalties applied across evaluated metrics."
+                  : "Score withheld until sufficient metrics are collected."}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {recurringIssues.length > 0 && (
+        <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 px-3.5 py-2.5 text-xs">
+          <p className="font-medium text-amber-400">Recurring issues on this target</p>
+          <p className="mt-1 text-[11px] text-subtle">
+            {recurringIssues.map((r) => `${r.issue} (${r.occurrences}/${r.windowSize} recent runs)`).join(" · ")}
+          </p>
+        </div>
+      )}
+
+      {routeChanges?.compared && (
+        <div className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+          routeChanges.changed ? "border-sky-400/30 bg-sky-400/5" : "border-line bg-elevated"
+        }`}>
+          <p className="font-medium text-ink">Route Comparison vs Prior Run</p>
+          <p className="mt-0.5 text-[11px] text-subtle">{routeChanges.summary}</p>
+        </div>
       )}
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -295,6 +362,11 @@ export default function NetworkIntelligence({ intelligence }) {
                 {cause.confidence && (
                   <span className="rounded border border-line px-1.5 py-0.5 text-[9px] text-accent">
                     Confidence: {cause.confidence}
+                  </span>
+                )}
+                {cause.observationType && (
+                  <span className="rounded border border-line px-1.5 py-0.5 text-[9px] text-muted">
+                    {cause.observationType.replace(/_/g, " ")}
                   </span>
                 )}
               </div>

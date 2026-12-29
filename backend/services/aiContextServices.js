@@ -100,6 +100,20 @@ function createDiagnosisContext(diagnosis) {
     target: safeTarget(diagnosis.targetUrl),
     checkedAt: cleanText(diagnosis.checkedAt, 80),
     assessment: cleanText(diagnosis.intelligence?.assessment, 200),
+    healthScore: diagnosis.intelligence?.healthScore?.available
+      ? {
+          score: numericOrNull(diagnosis.intelligence.healthScore.score),
+          grade: cleanText(diagnosis.intelligence.healthScore.grade, 5),
+          status: cleanText(diagnosis.intelligence.healthScore.status, 40)
+        }
+      : null,
+    primaryBottleneck: diagnosis.intelligence?.primaryBottleneck
+      ? {
+          category: cleanText(diagnosis.intelligence.primaryBottleneck.category, 80),
+          issue: cleanText(diagnosis.intelligence.primaryBottleneck.issue, 160),
+          severity: cleanText(diagnosis.intelligence.primaryBottleneck.severity, 30)
+        }
+      : null,
     measurements: {
       dnsMs: numericOrNull(metrics.dnsMs),
       tcpMs: numericOrNull(metrics.tcpMs),

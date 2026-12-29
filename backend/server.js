@@ -41,25 +41,50 @@ app.use(express.json({ limit: "1mb" }));
 getDb();
 
 app.use("/api", apiRoutes);
-app.use("/api/ai", aiRoutes);
 app.use("/ai", aiRoutes);
 
 app.use((error, _req, res, _next) => {
-  console.error("Unhandled server error:", error.message);
-  res.status(error.status || 500).json({
+  const isCors = error.message === "Origin is not allowed by CORS.";
+  const isBadJson = error instanceof SyntaxError && error.status === 400 && "body" in error;
+  const status = isCors ? 403 : isBadJson ? 400 : (error.status || 500);
+
+  if (!isCors && !isBadJson) {
+    console.error("Unhandled server error:", error.message);
+  }
+
+  res.status(status).json({
     success: false,
-    error: error.message === "Origin is not allowed by CORS."
+    error: isCors
       ? error.message
-      : "An unexpected server error occurred."
+      : isBadJson
+        ? "Invalid JSON request body."
+        : "An unexpected server error occurred."
   });
 });
 
 if (require.main === module) {
-  const { startMonitorScheduler } = require("./services/monitorService");
+  const { startMonitorScheduler, stopMonitorScheduler } = require("./services/monitorService");
+  const { closeDb } = require("./services/dbService");
   startMonitorScheduler();
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     console.log(`Network Experience Detective API listening on port ${port}`);
   });
+
+  const shutdown = (signal) => {
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    stopMonitorScheduler();
+    server.close(() => {
+      closeDb();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      closeDb();
+      process.exit(1);
+    }, 5000).unref();
+  };
+
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 module.exports = app;

@@ -115,7 +115,7 @@ export async function collectBrowserTelemetry(targetUrl) {
     const elapsed = Number((performance.now() - started).toFixed(2));
     if (err?.name === "AbortError") {
       base.browserReachable = false;
-      base.probeError = "Browser direct fetch timed out after 5000 ms.";
+      base.probeError = "Browser direct fetch timed out after 2000 ms.";
     } else {
       // Browsers throw TypeError for both CORS blocks and network failures.
       // Check resource timing: if an entry exists, the network exchange occurred and CORS blocked reading it.

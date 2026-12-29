@@ -284,6 +284,10 @@ export function getExportUrl(filters = {}, format = "csv") {
   return `${BASE_URL}/history/export?${params.toString()}`;
 }
 
+export function getInvestigationReportUrl(id, format = "pdf") {
+  return `${BASE_URL}/history/${encodeURIComponent(id)}/report?format=${encodeURIComponent(format)}`;
+}
+
 export async function getAnomalies(filters = {}) {
   const response = await api.get("/anomalies", { params: filters });
   return response.data;

@@ -46,6 +46,7 @@ export default function Dashboard({
   dashboardStats,
   historyRefreshToken,
   investigating,
+  investigationError,
   jobMeta,
   latestResult,
   loading,
@@ -127,6 +128,7 @@ export default function Dashboard({
               diagnosis={latestResult}
               onRunInvestigation={onRunAiInvestigation}
               investigating={investigating}
+              investigationError={investigationError}
             />
             <div className="grid gap-5 xl:grid-cols-3">
               <div className="space-y-5 xl:col-span-2">

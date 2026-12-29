@@ -28,7 +28,7 @@ function parseTrace(output, targetIp) {
     const hopNumber = Number(match[1]);
     const rest = match[2].trim();
 
-    const probeTokens = [...rest.matchAll(/(<\s*1|\d+)\s*ms|(\*)/gi)];
+    const probeTokens = [...rest.matchAll(/(<\s*1|\d+(?:\.\d+)?)\s*ms|(\*)/gi)];
     const rtts = [];
     let timeoutCount = 0;
 
@@ -40,8 +40,17 @@ function parseTrace(output, targetIp) {
       }
     }
 
-    const addressMatch = rest.match(/\[?([a-f0-9:.]+)\]?\s*$/i);
-    const ipAddress = addressMatch && net.isIP(addressMatch[1]) ? addressMatch[1] : null;
+    const addressMatch = rest.match(/\[?([a-f0-9:.]+)\]?/gi);
+    let ipAddress = null;
+    if (addressMatch) {
+      for (const candidate of addressMatch) {
+        const cleaned = candidate.replace(/^\[|\]$/g, "");
+        if (net.isIP(cleaned)) {
+          ipAddress = cleaned;
+          break;
+        }
+      }
+    }
     const allTimedOut = rtts.length === 0 && rest.includes("*");
     const partialLoss = !allTimedOut && timeoutCount > 0 && rtts.length > 0;
     const totalProbes = rtts.length + timeoutCount;
@@ -185,21 +194,11 @@ async function enrichHops(hops) {
 
 async function traceTarget(address, requestedHops = 12, options = {}) {
   const maxHops = Math.max(1, Math.min(20, Number(requestedHops) || 12));
-
-  if (process.platform !== "win32") {
-    return {
-      available: false,
-      skipped: true,
-      success: null,
-      method: "icmp_tracert",
-      tcpTraceroute: {
-        supported: false,
-        reason: "TCP traceroute requires raw sockets/elevated privileges."
-      },
-      hops: [],
-      error: "Native tracert diagnostics are currently supported on Windows only."
-    };
-  }
+  const isWin = process.platform === "win32";
+  const bin = isWin ? "tracert.exe" : "traceroute";
+  const args = isWin
+    ? ["-d", "-h", String(maxHops), "-w", "550", address]
+    : ["-n", "-m", String(maxHops), "-w", "1", address];
 
   // Cap overall traceroute execution at 18s so unresponsive hops never stall the pipeline.
   const timeoutMs = Math.min(18000, maxHops * 3 * 550 + 3000);
@@ -208,8 +207,8 @@ async function traceTarget(address, requestedHops = 12, options = {}) {
 
   try {
     const { stdout, stderr } = await execFileAsync(
-      "tracert.exe",
-      ["-d", "-h", String(maxHops), "-w", "550", address],
+      bin,
+      args,
       {
         timeout: timeoutMs,
         windowsHide: true,
@@ -221,6 +220,21 @@ async function traceTarget(address, requestedHops = 12, options = {}) {
     hops = parseTrace(`${stdout}\n${stderr}`, address);
     traceError = hops.length ? null : "Traceroute returned no parsed hops.";
   } catch (error) {
+    if (error.code === "ENOENT") {
+      return {
+        available: false,
+        skipped: true,
+        success: null,
+        method: isWin ? "icmp_tracert" : "posix_traceroute",
+        tcpTraceroute: {
+          supported: false,
+          reason: "TCP traceroute requires raw sockets/elevated privileges."
+        },
+        hops: [],
+        error: `Traceroute binary (${bin}) is not installed in this runtime.`
+      };
+    }
+
     hops = parseTrace(`${error.stdout || ""}\n${error.stderr || ""}`, address);
     traceError = error.name === "AbortError"
       ? "Traceroute was cancelled; partial hops are shown if available."
@@ -238,10 +252,10 @@ async function traceTarget(address, requestedHops = 12, options = {}) {
   return {
     available: true,
     success: hops.some((hop) => !hop.timeout),
-    method: "icmp_tracert",
+    method: isWin ? "icmp_tracert" : "posix_traceroute",
     tcpTraceroute: {
       supported: false,
-      reason: "Raw-socket TTL-limited TCP traceroute requires elevated privileges or Npcap on Windows; destination TCP reachability is measured separately via TCP handshake probe."
+      reason: "Raw-socket TTL-limited TCP traceroute requires elevated privileges; destination TCP reachability is measured separately via TCP handshake probe."
     },
     hops,
     error: traceError

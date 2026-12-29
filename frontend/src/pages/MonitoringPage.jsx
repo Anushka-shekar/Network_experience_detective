@@ -33,8 +33,9 @@ export default function MonitoringPage({ onOpenDiagnosisById }) {
       setMonitors(mData.items || []);
       setNotificationStatus(mData.notificationStatus || aData.notificationStatus || null);
       setAnomalies(aData.items || []);
-    } catch {
-      // ignore
+      setError("");
+    } catch (err) {
+      setError(err.response?.data?.error || err.message || "Could not load monitoring data.");
     }
   }, []);
 

@@ -5,8 +5,9 @@ const {
   listAnomalyAlerts,
   listDiagnoses
 } = require("../services/dbService");
-const { readMetrics } = require("../services/intelligenceService");
+const { readMetrics, normalizedTarget } = require("../services/intelligenceService");
 const { getNotificationStatus } = require("../services/monitorService");
+const { buildJsonReport, buildPdfReportBuffer } = require("../services/reportService");
 
 function getDashboard(req, res) {
   const { targetUrl, status, from, to } = req.query;
@@ -83,9 +84,15 @@ function compareRuns(req, res) {
     };
   });
 
+  const sameTarget = normalizedTarget(runA.targetUrl) === normalizedTarget(runB.targetUrl);
+
   return res.json({
     baseline: runA,
     target: runB,
+    sameTarget,
+    limitationNote: sameTarget
+      ? null
+      : "These runs target different URLs. Direct latency deltas reflect differences between distinct endpoints and test conditions.",
     comparison
   });
 }
@@ -161,6 +168,26 @@ function getAnomalies(req, res) {
   return res.json({ items, notificationStatus });
 }
 
+function getInvestigationReport(req, res) {
+  const item = getDiagnosisById(req.params.id);
+  if (!item) {
+    return res.status(404).json({ error: "Diagnosis record not found." });
+  }
+
+  const format = String(req.query.format || "json").toLowerCase();
+  const safeId = String(item.id || req.params.id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "report";
+
+  if (format === "pdf") {
+    const buffer = buildPdfReportBuffer(item);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="ned-report-${safeId}.pdf"`);
+    return res.send(buffer);
+  }
+
+  res.setHeader("Content-Disposition", `attachment; filename="ned-report-${safeId}.json"`);
+  return res.json(buildJsonReport(item));
+}
+
 module.exports = {
   compareRuns,
   exportHistory,
@@ -168,5 +195,6 @@ module.exports = {
   getDashboard,
   getHistory,
   getHistoryItem,
+  getInvestigationReport,
   removeHistoryItem
 };

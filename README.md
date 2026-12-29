@@ -24,7 +24,12 @@ When a website, API, or SaaS endpoint feels slow or fails intermittently, tradit
 - **Cold vs. Warm & Protocol Analysis**: Measures cold/warm DNS resolution, cold/warm HTTP requests, HTTP/1.1 vs. HTTP/2 (`node:http2` ALPN), and honestly reports HTTP/3 `Alt-Svc` advertisement vs. runtime probe capability.
 - **CDN & Cache Intelligence**: Inspects `Cache-Control`, `Age`, `Via`, `ETag`, `Vary`, and CDN headers (`CF-Cache-Status`, `X-Vercel-Cache`, `X-Amz-Cf-Id`, etc.) without fabricating hits or providers.
 - **Route Enrichment**: Windows `tracert` hop parsing with reverse DNS (`dns.reverse`), Team Cymru ASN/ISP lookup, latency spike detection, and clear separation between silent/filtered hops and partial hop loss.
-- **SQLite Observability, Baselines & Periodic Monitoring**: Persistent storage (`node:sqlite`), URL-isolated trend charts, side-by-side run comparison, CSV/PDF export, recurring URL monitors, and statistical baseline anomaly alerts.
+- **Explainable Health Score & Primary Bottleneck**: Deterministic 0–100 score (Grades A–F) with transparent point deductions tied to configured thresholds; withheld cleanly (`Insufficient Data`) when fewer than 2 measurable metrics exist.
+- **Request Timing Waterfall**: Interactive non-overlapping phase waterfall (DNS Lookup → TCP Connect → TLS Handshake → Server Wait/TTFB → Content Transfer) highlighting the largest delay without double-counting cumulative HTTP timings.
+- **Cross-Platform Network Probes**: Real DNS (`A`/`AAAA`/TTL/CNAME), TCP, TLS (certificate expiry/authorization/SNI + isolated TLS handshake timing), HTTP cold/warm & redirect safety inspection, HTTP/2 (`node:http2`), HTTP/3 (`Alt-Svc` + optional curl check), ICMP ping/jitter, and traceroute on Windows, Linux, and macOS.
+- **Downloadable Investigation Reports**: Server-generated binary PDF (`GET /api/history/:id/report?format=pdf`), structured JSON (`?format=json`), and filtered CSV/JSON history exports.
+- **Route Change & Recurring Issue Detection**: Detects responding hop IP changes and repeated failure/bottleneck categories across same-target historical runs.
+- **SQLite Observability, Baselines & Periodic Monitoring**: Persistent storage (`node:sqlite`), URL-isolated trend charts, side-by-side run comparison (with cross-target limitation warnings), recurring URL monitors, and statistical baseline anomaly alerts.
 
 ---
 
@@ -71,7 +76,19 @@ flowchart LR
 ### Prerequisites
 - **Node.js v22.5+ / v24.x** (uses built-in `node:sqlite`)
 - **npm 10+**
-- **Windows** (for native `ping.exe`, `tracert.exe`, and `Get-NetRoute` gateway checks; DNS/TCP/TLS/HTTP/HTTP2 diagnostics work cross-platform)
+- **Windows, Linux, or macOS** (native `ping`/`tracert`/`traceroute` supported cross-platform; Docker image includes `iputils-ping`, `traceroute`, and `iproute2`)
+
+### Option A: Docker Compose (Recommended for Deployment)
+```bash
+# Optional: copy backend/.env.example to backend/.env to configure AI_PROVIDER / keys
+cp backend/.env.example backend/.env
+docker compose up --build
+```
+- Frontend UI: `http://localhost:8080` (Nginx proxies `/api` with SSE buffering disabled)
+- Backend API: `http://localhost:5000/api/health`
+- Persistent SQLite volume: `ned-data` mounted at `/app/data`
+
+### Option B: Run Locally
 
 ### 1. Install Backend Dependencies
 ```bash
@@ -153,9 +170,30 @@ npm run build
 
 ---
 
+## API Reference (Key Endpoints)
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Service liveness check |
+| `GET` | `/api/network-health` | Local interface, gateway, DNS, and internet pre-check |
+| `POST` | `/api/diagnose` | Synchronous full diagnosis (DNS, TCP, TLS, HTTP, HTTP/2, Ping, Traceroute, AI) |
+| `POST` | `/api/diagnose/stream` | Real-time SSE progress stream for live workflow pipeline |
+| `POST` | `/api/diagnose/jobs` | Start async investigation job (`GET /:jobId`, `GET /:jobId/stream`, `POST /:jobId/cancel`) |
+| `GET` | `/api/dashboard/stats` | KPI aggregates, average health score, URL-isolated series, bottlenecks, anomalies |
+| `GET` | `/api/history` | Searchable, filterable SQLite investigation history |
+| `GET` | `/api/history/compare?idA=&idB=` | Side-by-side run comparison with cross-target warning |
+| `GET` | `/api/history/export?format=csv\|json` | Filtered history export |
+| `GET` | `/api/history/:id/report?format=pdf\|json` | Downloadable single-investigation PDF or JSON report |
+| `DELETE` | `/api/history/:id` | Delete investigation, linked alerts, and chat thread |
+| `GET/POST/PATCH/DELETE` | `/api/monitors` | Periodic URL monitoring CRUD (`POST /:id/run` triggers immediately) |
+| `GET` | `/api/anomalies` | Statistical baseline deviation log |
+| `GET` | `/api/ai/status` | AI provider configuration status (never exposes API keys) |
+| `POST` | `/api/ai/explain` | Evidence-first Simple + Technical explanation |
+| `POST` | `/api/ai/chat` | Context-aware conversational assistant (`GET /api/ai/chat/:diagnosisId`) |
+| `POST` | `/api/ai/investigate` | Bounded follow-up active probe agent (SSRF-safe allowlist) |
+
 ## Future Enhancements
 
 - Native QUIC/HTTP3 client probing once Node.js exposes a stable HTTP/3 client API.
 - Multi-region remote probe worker agents packaged as lightweight Docker containers.
-- Linux/macOS native `ping` and `traceroute` parser branches for cross-platform host deployments.
 - Email/Slack/PagerDuty alert adapters alongside the existing webhook dispatcher.

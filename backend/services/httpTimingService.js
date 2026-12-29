@@ -3,6 +3,7 @@ const http = require("node:http");
 const https = require("node:https");
 const { performance } = require("node:perf_hooks");
 const { analyzeCdnAndCache } = require("./cdnCacheService");
+const { validateTargetUrl } = require("./ipSafety");
 
 function makePinnedLookup(address, family) {
   return (_hostname, options, callback) => {
@@ -65,6 +66,44 @@ class TimingHttpsAgent extends https.Agent {
   }
 }
 
+function buildPhaseTimings({ dnsDurationMs, timing, isHttps, totalDurationMs }) {
+  const tcpDelta = timing.tcpConnectionMs !== null ? Number(timing.tcpConnectionMs.toFixed(2)) : null;
+  const tlsDelta = isHttps && timing.tlsHandshakeMs !== null
+    ? Number(
+        Math.max(0, timing.tlsHandshakeMs - (timing.tcpConnectionMs ?? 0)).toFixed(2)
+      )
+    : null;
+  const afterConnectMs = isHttps
+    ? (timing.tlsHandshakeMs ?? timing.tcpConnectionMs ?? 0)
+    : (timing.tcpConnectionMs ?? 0);
+  const serverWaitMs = timing.ttfbMs !== null
+    ? Number(Math.max(0, timing.ttfbMs - afterConnectMs).toFixed(2))
+    : null;
+  const contentTransferMs = timing.ttfbMs !== null && totalDurationMs !== null
+    ? Number(Math.max(0, totalDurationMs - timing.ttfbMs).toFixed(2))
+    : null;
+
+  return {
+    dnsMs: typeof dnsDurationMs === "number" && Number.isFinite(dnsDurationMs) ? dnsDurationMs : null,
+    tcpConnectMs: tcpDelta,
+    tlsHandshakeMs: tlsDelta,
+    serverWaitMs,
+    contentTransferMs,
+    totalMs: totalDurationMs
+  };
+}
+
+function inspectRedirectLocation(location, baseUrl) {
+  if (!location) return null;
+  try {
+    const resolved = new URL(location, baseUrl);
+    validateTargetUrl(resolved.href);
+    return { url: resolved.href, safe: true, reason: null };
+  } catch (err) {
+    return { url: location, safe: false, reason: err.message };
+  }
+}
+
 async function measureHttp(url, selectedAddress, family, dnsDurationMs, timeoutMs = 12000, options = {}) {
   const timing = {
     started: performance.now(),
@@ -94,9 +133,8 @@ async function measureHttp(url, selectedAddress, family, dnsDurationMs, timeoutM
     });
 
     const totalDurationMs = Number((performance.now() - timing.started).toFixed(2));
-    const contentTransferMs = timing.ttfbMs !== null
-      ? Number(Math.max(0, totalDurationMs - timing.ttfbMs).toFixed(2))
-      : null;
+    const phaseTimings = buildPhaseTimings({ dnsDurationMs, timing, isHttps, totalDurationMs });
+    const contentTransferMs = phaseTimings.contentTransferMs;
 
     const responseSizeBytes = Buffer.isBuffer(response.data)
       ? response.data.length
@@ -105,17 +143,20 @@ async function measureHttp(url, selectedAddress, family, dnsDurationMs, timeoutM
     const httpVersionRaw = response.request?.res?.httpVersion;
     const protocolVersion = httpVersionRaw ? `HTTP/${httpVersionRaw}` : "HTTP/1.1";
     const cdnCache = analyzeCdnAndCache(response.headers);
+    const isRedirect = response.status >= 300 && response.status < 400;
+    const location = isRedirect ? response.headers.location || null : null;
+    const redirectSafety = isRedirect ? inspectRedirectLocation(location, url.href) : null;
 
     return {
       success: response.status >= 200 && response.status < 300,
       statusCode: response.status,
       statusText: response.statusText || null,
-      location: response.status >= 300 && response.status < 400
-        ? response.headers.location || null
-        : null,
+      location,
+      redirectSafety,
       protocolVersion,
       alpnProtocol: isHttps ? timing.alpnProtocol : null,
       responseSizeBytes,
+      contentType: response.headers["content-type"] || null,
       dnsDurationMs,
       tcpConnectionMs: timing.tcpConnectionMs,
       tlsHandshakeMs: isHttps ? timing.tlsHandshakeMs : null,
@@ -124,6 +165,7 @@ async function measureHttp(url, selectedAddress, family, dnsDurationMs, timeoutM
       ttfbMs: timing.ttfbMs,
       contentTransferMs,
       totalDurationMs,
+      phaseTimings,
       headers: cdnCache.inspectedHeaders,
       cdnCache,
       errorCode: null,
@@ -132,6 +174,7 @@ async function measureHttp(url, selectedAddress, family, dnsDurationMs, timeoutM
   } catch (error) {
     const code = error.code || null;
     const totalDurationMs = Number((performance.now() - timing.started).toFixed(2));
+    const phaseTimings = buildPhaseTimings({ dnsDurationMs, timing, isHttps, totalDurationMs });
     return {
       success: false,
       statusCode: error.response?.status ?? null,
@@ -139,9 +182,11 @@ async function measureHttp(url, selectedAddress, family, dnsDurationMs, timeoutM
       location: error.response?.status >= 300 && error.response?.status < 400
         ? error.response?.headers?.location || null
         : null,
+      redirectSafety: null,
       protocolVersion: null,
       alpnProtocol: isHttps ? timing.alpnProtocol : null,
       responseSizeBytes: null,
+      contentType: null,
       dnsDurationMs,
       tcpConnectionMs: timing.tcpConnectionMs,
       tlsHandshakeMs: isHttps ? timing.tlsHandshakeMs : null,
@@ -150,6 +195,7 @@ async function measureHttp(url, selectedAddress, family, dnsDurationMs, timeoutM
       ttfbMs: timing.ttfbMs,
       contentTransferMs: null,
       totalDurationMs,
+      phaseTimings,
       headers: {},
       cdnCache: null,
       errorCode: code,

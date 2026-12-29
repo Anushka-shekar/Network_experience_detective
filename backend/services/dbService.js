@@ -145,6 +145,7 @@ function saveDiagnosis(diagnosis) {
     : [];
   const statusClass = classifyStatus(diagnosis);
   const aiSummary =
+    diagnosis.aiExplanation?.simpleExplanation ||
     diagnosis.aiExplanation?.simpleSummary ||
     diagnosis.aiExplanation?.explanation ||
     null;
@@ -195,6 +196,7 @@ function updateDiagnosisExtras(id, patch) {
   const payload = JSON.parse(row.payload_json);
   const merged = { ...payload, ...patch };
   const nextSummary =
+    merged.aiExplanation?.simpleExplanation ||
     merged.aiExplanation?.simpleSummary ||
     merged.aiExplanation?.explanation ||
     row.ai_summary ||
@@ -363,8 +365,9 @@ function getDashboardStats(filters = {}) {
 
   const bottleneckCounts = new Map();
   const latestAiSummaries = [];
+  const healthScores = [];
 
-  // Pull bottleneck details from recent 60 records
+  // Pull bottleneck details and health scores from recent 60 records
   const recentPayloads = db
     .prepare(`SELECT id, payload_json FROM diagnoses ${where} ORDER BY checked_at DESC LIMIT 60`)
     .all(...params);
@@ -377,14 +380,18 @@ function getDashboardStats(filters = {}) {
         const key = b.issue || b.category;
         bottleneckCounts.set(key, (bottleneckCounts.get(key) || 0) + 1);
       }
-      if (parsed.aiExplanation?.simpleSummary || parsed.aiExplanation?.explanation) {
+      const hs = parsed.intelligence?.healthScore?.score;
+      if (typeof hs === "number" && Number.isFinite(hs)) {
+        healthScores.push(hs);
+      }
+      if (parsed.aiExplanation?.simpleExplanation || parsed.aiExplanation?.simpleSummary || parsed.aiExplanation?.explanation) {
         if (latestAiSummaries.length < 5) {
           latestAiSummaries.push({
             id: parsed.id,
             targetUrl: parsed.targetUrl,
             checkedAt: parsed.checkedAt,
             assessment: parsed.intelligence?.assessment || null,
-            summary: parsed.aiExplanation.simpleSummary || parsed.aiExplanation.explanation,
+            summary: parsed.aiExplanation.simpleExplanation || parsed.aiExplanation.simpleSummary || parsed.aiExplanation.explanation,
             provider: parsed.aiExplanation.provider || "deterministic"
           });
         }
@@ -426,7 +433,8 @@ function getDashboardStats(filters = {}) {
       ttfbMs: avgOf(rows.map((r) => r.ttfb_ms)),
       avgRttMs: avgOf(rows.map((r) => r.avg_rtt_ms)),
       packetLossPercent: avgOf(rows.map((r) => r.packet_loss_percent)),
-      jitterMs: avgOf(rows.map((r) => r.jitter_ms))
+      jitterMs: avgOf(rows.map((r) => r.jitter_ms)),
+      healthScore: avgOf(healthScores)
     },
     targets: distinctTargets,
     activeSeriesTarget: effectiveTarget,
@@ -651,6 +659,7 @@ function deleteDiagnosis(id) {
   const db = getDb();
   const result = db.prepare("DELETE FROM diagnoses WHERE id = ?").run(id);
   db.prepare("DELETE FROM ai_conversations WHERE diagnosis_id = ?").run(id);
+  db.prepare("DELETE FROM anomaly_alerts WHERE diagnosis_id = ?").run(id);
   return result.changes > 0;
 }
 
