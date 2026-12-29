@@ -3,7 +3,7 @@ const { createDiagnosisContext } = require("./aiContextServices");
 const { createRecommendations } = require("./aiRecommendationService");
 
 const DEFAULT_TIMEOUT_MS = 20000;
-const MAX_CONTEXT_LENGTH = 14000;
+const MAX_CONTEXT_LENGTH = 18000;
 
 function getProvider() {
   return String(process.env.AI_PROVIDER || "none").trim().toLowerCase();
@@ -45,6 +45,22 @@ function sanitizeDiagnosis(diagnosis) {
     targetUrl: cleanText(diagnosis.targetUrl, 500),
     checkedAt: cleanText(diagnosis.checkedAt || diagnosis.timestamp, 100),
     skipped: diagnosis.skipped === true,
+    networkHealth: diagnosis.networkHealth
+      ? {
+          status: cleanText(diagnosis.networkHealth.status, 80),
+          hasActiveInterface: typeof diagnosis.networkHealth.hasActiveInterface === "boolean"
+            ? diagnosis.networkHealth.hasActiveInterface
+            : null,
+          gatewayReachable: diagnosis.networkHealth.gatewayCheck?.reachable ?? null,
+          dnsPrecheckOk: diagnosis.networkHealth.dnsConnectivity?.ok ?? null,
+          internetSuccessfulChecks: cleanNumber(diagnosis.networkHealth.internetConnectivity?.successfulChecks),
+          internetTotalChecks: cleanNumber(diagnosis.networkHealth.internetConnectivity?.totalChecks),
+          remoteDiagnosisReliable: typeof diagnosis.networkHealth.remoteDiagnosisReliable === "boolean"
+            ? diagnosis.networkHealth.remoteDiagnosisReliable
+            : null,
+          note: cleanText(diagnosis.networkHealth.note, 300)
+        }
+      : null,
     http: {
       statusCode: Number.isInteger(diagnosis.http?.statusCode)
         ? diagnosis.http.statusCode
@@ -52,17 +68,45 @@ function sanitizeDiagnosis(diagnosis) {
       success: typeof diagnosis.http?.success === "boolean"
         ? diagnosis.http.success
         : null,
+      location: cleanText(diagnosis.http?.location, 400),
+      redirectSafety: diagnosis.http?.redirectSafety
+        ? {
+            safe: Boolean(diagnosis.http.redirectSafety.safe),
+            reason: cleanText(diagnosis.http.redirectSafety.reason, 200)
+          }
+        : null,
       protocolVersion: cleanText(diagnosis.http?.protocolVersion, 30),
       responseSizeBytes: cleanNumber(diagnosis.http?.responseSizeBytes),
       error: cleanText(diagnosis.http?.error, 500),
       ttfbMs: cleanNumber(diagnosis.http?.ttfbMs),
       contentTransferMs: cleanNumber(diagnosis.http?.contentTransferMs),
       totalDurationMs: cleanNumber(diagnosis.http?.totalDurationMs),
+      phaseTimings: diagnosis.http?.phaseTimings
+        ? {
+            dnsMs: cleanNumber(diagnosis.http.phaseTimings.dnsMs),
+            tcpConnectMs: cleanNumber(diagnosis.http.phaseTimings.tcpConnectMs),
+            tlsHandshakeMs: cleanNumber(diagnosis.http.phaseTimings.tlsHandshakeMs),
+            serverWaitMs: cleanNumber(diagnosis.http.phaseTimings.serverWaitMs),
+            contentTransferMs: cleanNumber(diagnosis.http.phaseTimings.contentTransferMs),
+            totalMs: cleanNumber(diagnosis.http.phaseTimings.totalMs)
+          }
+        : null,
+      coldWarm: diagnosis.http?.coldWarm?.available
+        ? {
+            coldTtfbMs: cleanNumber(diagnosis.http.coldWarm.cold?.ttfbMs),
+            warmTtfbMs: cleanNumber(diagnosis.http.coldWarm.warm?.ttfbMs),
+            coldTotalMs: cleanNumber(diagnosis.http.coldWarm.cold?.totalDurationMs),
+            warmTotalMs: cleanNumber(diagnosis.http.coldWarm.warm?.totalDurationMs),
+            totalDeltaMs: cleanNumber(diagnosis.http.coldWarm.totalDeltaMs)
+          }
+        : null,
       cdnCache: diagnosis.http?.cdnCache
         ? {
             cdnProvider: cleanText(diagnosis.http.cdnCache.cdn?.provider, 80),
+            cdnConfidence: cleanText(diagnosis.http.cdnCache.cdn?.confidence, 20),
             cacheStatus: cleanText(diagnosis.http.cdnCache.cache?.label, 80),
-            cacheConfidence: cleanText(diagnosis.http.cdnCache.cache?.confidence, 20)
+            cacheConfidence: cleanText(diagnosis.http.cdnCache.cache?.confidence, 20),
+            cacheExplanation: cleanText(diagnosis.http.cdnCache.cache?.explanation, 250)
           }
         : null
     },
@@ -75,12 +119,27 @@ function sanitizeDiagnosis(diagnosis) {
       errorCode: cleanText(diagnosis.dns?.errorCode, 100),
       error: cleanText(diagnosis.dns?.error, 500),
       ipv4: cleanStringArray(diagnosis.dns?.ipv4),
-      ipv6: cleanStringArray(diagnosis.dns?.ipv6)
+      ipv6: cleanStringArray(diagnosis.dns?.ipv6),
+      coldWarm: diagnosis.dns?.coldWarmComparison?.available
+        ? {
+            coldDurationMs: cleanNumber(diagnosis.dns.coldWarmComparison.coldDurationMs),
+            warmDurationMs: cleanNumber(diagnosis.dns.coldWarmComparison.warmDurationMs),
+            cacheObserved: Boolean(diagnosis.dns.coldWarmComparison.cacheObserved)
+          }
+        : null,
+      recordDetails: diagnosis.dns?.recordDetails?.available
+        ? {
+            cnameChain: cleanStringArray(diagnosis.dns.recordDetails.cnameChain, 8),
+            ipv4TtlSeconds: cleanNumber(diagnosis.dns.recordDetails.ipv4TtlSeconds),
+            ipv6TtlSeconds: cleanNumber(diagnosis.dns.recordDetails.ipv6TtlSeconds)
+          }
+        : null
     },
     tcp: {
       success: typeof diagnosis.tcp?.success === "boolean"
         ? diagnosis.tcp.success
         : null,
+      targetPort: cleanNumber(diagnosis.tcp?.targetPort),
       durationMs: cleanNumber(diagnosis.tcp?.durationMs),
       errorCode: cleanText(diagnosis.tcp?.errorCode, 100),
       error: cleanText(diagnosis.tcp?.error, 500)
@@ -91,22 +150,73 @@ function sanitizeDiagnosis(diagnosis) {
         ? diagnosis.tls.success
         : null,
       durationMs: cleanNumber(diagnosis.tls?.durationMs),
+      tcpConnectMs: cleanNumber(diagnosis.tls?.tcpConnectMs),
       protocol: cleanText(diagnosis.tls?.protocol, 100),
+      failureType: cleanText(diagnosis.tls?.failureType, 60),
+      certificate: diagnosis.tls?.certificate
+        ? {
+            validTo: cleanText(diagnosis.tls.certificate.validTo, 80),
+            daysUntilExpiry: cleanNumber(diagnosis.tls.certificate.daysUntilExpiry),
+            expired: typeof diagnosis.tls.certificate.expired === "boolean" ? diagnosis.tls.certificate.expired : null,
+            expiringSoon: typeof diagnosis.tls.certificate.expiringSoon === "boolean" ? diagnosis.tls.certificate.expiringSoon : null,
+            authorized: typeof diagnosis.tls.certificate.authorized === "boolean" ? diagnosis.tls.certificate.authorized : null,
+            authorizationError: cleanText(diagnosis.tls.certificate.authorizationError, 200),
+            issuer: cleanText(diagnosis.tls.certificate.issuer?.O || diagnosis.tls.certificate.issuer?.CN || "", 120)
+          }
+        : null,
       errorCode: cleanText(diagnosis.tls?.errorCode, 100),
       error: cleanText(diagnosis.tls?.error, 500)
     },
     ping: {
+      probesSent: cleanNumber(diagnosis.ping?.probesSent),
+      probesReceived: cleanNumber(diagnosis.ping?.probesReceived),
+      minRttMs: cleanNumber(diagnosis.ping?.minRttMs),
+      maxRttMs: cleanNumber(diagnosis.ping?.maxRttMs),
       averageRttMs: cleanNumber(diagnosis.ping?.averageRttMs),
       packetLossPercent: cleanNumber(diagnosis.ping?.packetLossPercent),
-      jitterMs: cleanNumber(metrics.jitterMs),
+      jitterMs: cleanNumber(metrics.jitterMs ?? diagnosis.ping?.jitterMs),
+      icmpBlockedLikely: Boolean(diagnosis.ping?.icmpBlockedLikely),
+      durationMs: cleanNumber(diagnosis.ping?.durationMs),
       error: cleanText(diagnosis.ping?.error, 500)
     },
+    traceroute: diagnosis.traceroute
+      ? {
+          targetIp: cleanText(diagnosis.traceroute.targetIp, 80),
+          durationMs: cleanNumber(diagnosis.traceroute.durationMs),
+          error: cleanText(diagnosis.traceroute.error, 300),
+          hops: Array.isArray(diagnosis.traceroute.hops)
+            ? diagnosis.traceroute.hops.slice(0, 15).map((h) => ({
+                hop: cleanNumber(h?.hop),
+                ip: cleanText(h?.ipAddress, 80),
+                rttMs: cleanNumber(h?.responseTimeMs),
+                timeout: Boolean(h?.timeout),
+                classification: cleanText(h?.classification, 40),
+                asn: cleanText(h?.asn, 40),
+                latencySpike: Boolean(h?.latencySpike)
+              }))
+            : []
+        }
+      : null,
     protocols: diagnosis.protocols
       ? {
           http2Supported: diagnosis.protocols.http2?.supported ?? null,
           http2TtfbMs: cleanNumber(diagnosis.protocols.http2?.ttfbMs),
+          http2Reason: cleanText(diagnosis.protocols.http2?.reason, 200),
           http3Advertised: Boolean(diagnosis.protocols.http3?.advertisedViaAltSvc),
-          http3Measured: Boolean(diagnosis.protocols.http3?.measured)
+          http3Measured: Boolean(diagnosis.protocols.http3?.measured),
+          http3Supported: diagnosis.protocols.http3?.supported ?? null,
+          http3SkipCategory: cleanText(diagnosis.protocols.http3?.skipCategory, 80),
+          http3Reason: cleanText(diagnosis.protocols.http3?.reason, 250)
+        }
+      : null,
+    perspectiveComparison: diagnosis.perspectiveComparison?.available
+      ? {
+          browserOnline: diagnosis.perspectiveComparison.browserObserved?.online ?? null,
+          browserCorsBlocked: Boolean(diagnosis.perspectiveComparison.browserObserved?.browserProbe?.corsBlocked),
+          browserDurationMs: cleanNumber(diagnosis.perspectiveComparison.browserObserved?.browserProbe?.durationMs),
+          differences: Array.isArray(diagnosis.perspectiveComparison.differences)
+            ? diagnosis.perspectiveComparison.differences.slice(0, 4).map((d) => cleanText(d?.interpretation, 240))
+            : []
         }
       : null,
     intelligence: {
@@ -151,11 +261,26 @@ function sanitizeDiagnosis(diagnosis) {
         ? diagnosis.intelligence.rootCauses.slice(0, 20).map((item) => ({
             issue: cleanText(item?.issue, 300),
             confidence: cleanText(item?.confidence, 30),
+            observationType: cleanText(item?.observationType, 40),
             evidence: cleanText(item?.evidence, 500),
             explanation: cleanText(item?.explanation, 500),
+            alternativeExplanations: cleanStringArray(item?.alternativeExplanations, 4),
             nextStep: cleanText(item?.nextStep, 500)
           }))
         : [],
+      recurringIssues: Array.isArray(diagnosis.intelligence?.recurringIssues)
+        ? diagnosis.intelligence.recurringIssues.slice(0, 6).map((item) => ({
+            issue: cleanText(item?.issue, 200),
+            occurrences: cleanNumber(item?.occurrences),
+            windowSize: cleanNumber(item?.windowSize)
+          }))
+        : [],
+      routeChanges: diagnosis.intelligence?.networkPath?.routeChanges?.compared
+        ? {
+            changed: Boolean(diagnosis.intelligence.networkPath.routeChanges.changed),
+            summary: cleanText(diagnosis.intelligence.networkPath.routeChanges.summary, 300)
+          }
+        : null,
       comparison: Array.isArray(diagnosis.intelligence?.comparison?.metrics)
         ? diagnosis.intelligence.comparison.metrics.slice(0, 20).map((item) => ({
             metric: cleanText(item?.metric, 100),

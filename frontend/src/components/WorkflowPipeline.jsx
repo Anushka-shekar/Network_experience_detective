@@ -359,7 +359,9 @@ function NodeInspector({ selectedId, nodes, diagnosis, jobMeta, onClose }) {
       <div className="mt-3 space-y-2 text-xs text-subtle">
         <p><strong className="text-ink">Status detail:</strong> {node?.detail || "—"}</p>
         {node?.error && (
-          <p className="text-rose-400"><strong>Error:</strong> {node.error}</p>
+          <p className={node?.status === "FAILED" ? "text-rose-400" : "text-amber-400"}>
+            <strong>{node?.status === "FAILED" ? "Error:" : "Warning:"}</strong> {node.error}
+          </p>
         )}
 
         {selectedId === "network_health" && diagnosis?.networkHealth && (
@@ -372,6 +374,13 @@ function NodeInspector({ selectedId, nodes, diagnosis, jobMeta, onClose }) {
               <p className="text-[10px] uppercase text-muted">Default Gateway</p>
               <p className="mt-1 font-mono-ui text-ink">
                 {diagnosis.networkHealth.defaultGateway?.address || "Unavailable"}
+              </p>
+              <p className="mt-0.5 text-[10px] text-muted">
+                {diagnosis.networkHealth.gatewayCheck?.reachable === true
+                  ? "ICMP replied"
+                  : diagnosis.networkHealth.gatewayCheck?.reachable === false
+                    ? "No ICMP reply"
+                    : "Not checked"}
               </p>
             </div>
             <div className="rounded-lg border border-line bg-panel p-2.5">
@@ -422,15 +431,22 @@ function NodeInspector({ selectedId, nodes, diagnosis, jobMeta, onClose }) {
             {["tcp", "tls", "http", "ping", "traceroute"].map((key) => {
               const sub = nodes?.[key];
               const m = getMeta(sub?.status);
+              const subDur = formatDuration(sub?.durationMs);
               return (
                 <div key={key} className="rounded-lg border border-line bg-panel p-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1">
                     <span className="font-mono-ui text-[10px] uppercase text-ink">{key}</span>
                     <span className={`rounded border px-1.5 py-0.5 text-[9px] ${m.badge}`}>
                       {m.label}
                     </span>
                   </div>
                   <p className="mt-1 text-[11px] text-muted">{sub?.detail || "—"}</p>
+                  {subDur && (
+                    <p className="mt-1 font-mono-ui text-[10px] text-subtle">Duration: {subDur}</p>
+                  )}
+                  {sub?.error && sub?.status === "FAILED" && (
+                    <p className="mt-1 text-[10px] text-rose-400">{sub.error}</p>
+                  )}
                 </div>
               );
             })}
@@ -442,15 +458,28 @@ function NodeInspector({ selectedId, nodes, diagnosis, jobMeta, onClose }) {
             {["http2", "http3"].map((key) => {
               const sub = nodes?.[key];
               const m = getMeta(sub?.status);
+              const protoData = diagnosis?.protocols?.[key];
+              const subDur = formatDuration(sub?.durationMs);
               return (
                 <div key={key} className="rounded-lg border border-line bg-panel p-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1">
                     <span className="font-mono-ui text-[10px] uppercase text-ink">{key}</span>
                     <span className={`rounded border px-1.5 py-0.5 text-[9px] ${m.badge}`}>
                       {m.label}
                     </span>
                   </div>
                   <p className="mt-1 text-[11px] text-muted">{sub?.detail || "—"}</p>
+                  {subDur && key === "http2" && (
+                    <p className="mt-1 font-mono-ui text-[10px] text-subtle">Duration: {subDur}</p>
+                  )}
+                  {protoData?.reason && (
+                    <p className="mt-1 text-[10px] leading-snug text-subtle">{protoData.reason}</p>
+                  )}
+                  {key === "http3" && protoData?.altSvcHeader && (
+                    <p className="mt-1 break-all font-mono-ui text-[10px] text-accent">
+                      Alt-Svc: {protoData.altSvcHeader}
+                    </p>
+                  )}
                 </div>
               );
             })}
@@ -458,12 +487,31 @@ function NodeInspector({ selectedId, nodes, diagnosis, jobMeta, onClose }) {
         )}
 
         {selectedId === "analysis" && diagnosis?.intelligence && (
-          <div className="rounded-lg border border-line bg-panel p-3">
-            <p className="font-medium text-ink">
-              Assessment: {diagnosis.intelligence.assessment}
-            </p>
+          <div className="space-y-2 rounded-lg border border-line bg-panel p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-medium text-ink">
+                Assessment: {diagnosis.intelligence.assessment}
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                {diagnosis.intelligence.healthScore?.available && (
+                  <span className="rounded border border-accent/30 bg-accent/10 px-2 py-0.5 font-mono-ui text-accent">
+                    Score {diagnosis.intelligence.healthScore.score}/100 ({diagnosis.intelligence.healthScore.grade})
+                  </span>
+                )}
+                <span className="rounded border border-line bg-elevated px-2 py-0.5 text-muted">
+                  {diagnosis.aiExplanation?.aiEnhanced
+                    ? `LLM: ${diagnosis.aiExplanation.provider}`
+                    : "Deterministic Evidence Engine"}
+                </span>
+              </div>
+            </div>
+            {diagnosis.intelligence.primaryBottleneck && (
+              <p className="text-[11px] text-amber-400">
+                Primary bottleneck: {diagnosis.intelligence.primaryBottleneck.issue} ({diagnosis.intelligence.primaryBottleneck.evidence})
+              </p>
+            )}
             {diagnosis.aiExplanation?.simpleExplanation && (
-              <p className="mt-1.5 text-subtle">{diagnosis.aiExplanation.simpleExplanation}</p>
+              <p className="text-subtle">{diagnosis.aiExplanation.simpleExplanation}</p>
             )}
           </div>
         )}
@@ -536,7 +584,9 @@ export default function WorkflowPipeline({
     detail: active
       ? "Awaiting branches & AI report"
       : overallStatus === "PARTIAL_SUCCESS"
-        ? "Completed with partial warnings/failures"
+        ? (summary?.hasWarningsOnly || (counts && counts.failed === 0))
+          ? "Completed with warnings (no fatal failures)"
+          : "Completed with partial failures"
         : overallStatus === "FAILED"
           ? "Investigation failed"
           : overallStatus === "CANCELLED"

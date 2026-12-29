@@ -95,7 +95,11 @@ function computeSummaryCounts(nodes) {
     if (subCounts[st] !== undefined) subCounts[st] += 1;
   }
 
-  return { nodes: counts, checks: subCounts };
+  return {
+    nodes: counts,
+    checks: subCounts,
+    hasWarningsOnly: (counts.failed + subCounts.failed) === 0 && (counts.warning + subCounts.warning) > 0
+  };
 }
 
 function computeOverallJobStatus(nodes, diagnosis) {
@@ -139,7 +143,7 @@ function recordNodeEvent(job, stage, status, detail, extra = {}) {
     startedAt: normalizedStatus === "RUNNING" ? (current.startedAt || nowIso) : current.startedAt,
     completedAt: isTerminal ? nowIso : current.completedAt,
     durationMs: extra.durationMs ?? current.durationMs,
-    error: extra.error ?? (normalizedStatus === "FAILED" ? detail : current.error)
+    error: extra.error !== undefined ? extra.error : (normalizedStatus === "FAILED" ? detail : current.error)
   };
 
   const evt = {

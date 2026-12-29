@@ -9,6 +9,8 @@ const { checkTcpConnection } = require("./tcpService");
 const { checkTls } = require("./tlsService");
 const { measureHttpColdAndWarm } = require("./httpTimingService");
 const { probeHttp2, probeHttp3 } = require("./protocolService");
+const { thresholds } = require("./intelligenceConfig");
+const { calculateJitter } = require("./intelligenceService");
 
 function unavailable(error) {
   return { available: false, success: null, error };
@@ -484,11 +486,13 @@ async function runDiagnosis(inputUrl, options = {}) {
     };
   }
 
-  const dnsNodeStatus = dnsDurationMs > 150 ? "WARNING" : "SUCCESS";
+  const dnsNodeStatus = dnsDurationMs > thresholds.dnsMs ? "WARNING" : "SUCCESS";
   emit(
     "dns",
     dnsNodeStatus,
-    `Resolved in ${dnsDurationMs} ms (${dnsResult.ipv4.length} IPv4, ${dnsResult.ipv6.length} IPv6)`,
+    dnsNodeStatus === "WARNING"
+      ? `Resolved in ${dnsDurationMs} ms (above ${thresholds.dnsMs} ms threshold · ${dnsResult.ipv4.length} IPv4, ${dnsResult.ipv6.length} IPv6)`
+      : `Resolved in ${dnsDurationMs} ms (${dnsResult.ipv4.length} IPv4, ${dnsResult.ipv6.length} IPv6)`,
     { durationMs: Number((performance.now() - dnsStarted).toFixed(2)) }
   );
 
@@ -520,50 +524,99 @@ async function runDiagnosis(inputUrl, options = {}) {
   }
   emit("http3", "RUNNING", "Checking HTTP/3 QUIC capability & Alt-Svc", { parent: "protocol_diagnostics" });
 
-  // Track individual probe completions in real time
+  // Track individual probe completions in real time with accurate durations & warning/failure semantics.
+  const pingStarted = performance.now();
   const pingPromise = pingTarget(target.address, options.pingCount, { signal })
     .then((res) => {
+      const durationMs = Number((performance.now() - pingStarted).toFixed(2));
+      const jitterMs = calculateJitter(res.rttsMs);
+      const enriched = { ...res, jitterMs, durationMs };
       const st = res.skipped || res.available === false
         ? "SKIPPED"
-        : !res.success || res.packetLossPercent > 0
+        : !res.success || res.packetLossPercent > thresholds.packetLossPercent || (jitterMs !== null && jitterMs > thresholds.jitterMs)
           ? "WARNING"
           : "SUCCESS";
-      emit("ping", st, res.error || `Avg RTT ${res.averageRttMs} ms · ${res.packetLossPercent}% loss`, {
+
+      let detail;
+      if (st === "SKIPPED") {
+        detail = res.error || "Ping unavailable in this runtime";
+      } else if (!res.success) {
+        detail = res.icmpBlockedLikely
+          ? `0/${res.probesSent} ICMP replies (likely filtered; check TCP/HTTP)`
+          : (res.error || "No ping replies received");
+      } else if (res.packetLossPercent > 0) {
+        detail = `Avg RTT ${res.averageRttMs} ms · ${res.packetLossPercent}% loss${jitterMs !== null ? ` · jitter ${jitterMs} ms` : ""}`;
+      } else if (jitterMs !== null && jitterMs > thresholds.jitterMs) {
+        detail = `Avg RTT ${res.averageRttMs} ms · high jitter ${jitterMs} ms (>${thresholds.jitterMs} ms)`;
+      } else {
+        detail = `Avg RTT ${res.averageRttMs} ms · 0% loss${jitterMs !== null ? ` · jitter ${jitterMs} ms` : ""}`;
+      }
+
+      emit("ping", st, detail, {
         parent: "network_diagnostics",
-        error: st === "WARNING" ? res.error : null
+        durationMs,
+        error: null
       });
-      return res;
+      return enriched;
     })
     .catch((err) => {
-      const res = unavailable(err.message || "Ping failed.");
-      emit("ping", "FAILED", res.error, { parent: "network_diagnostics", error: res.error });
+      const durationMs = Number((performance.now() - pingStarted).toFixed(2));
+      const res = { ...unavailable(err.message || "Ping failed."), durationMs };
+      emit("ping", "FAILED", res.error, { parent: "network_diagnostics", durationMs, error: res.error });
       return res;
     });
 
+  const traceStarted = performance.now();
   const tracePromise = traceTarget(target.address, options.maxHops, { signal })
     .then((res) => {
+      const durationMs = Number((performance.now() - traceStarted).toFixed(2));
+      const enriched = { ...res, durationMs };
       const allTimeout = Array.isArray(res.hops) && res.hops.length > 0 && res.hops.every((h) => h.timeout);
+      const respondingCount = Array.isArray(res.hops) ? res.hops.filter((h) => !h.timeout).length : 0;
       const st = res.skipped || res.available === false
         ? "SKIPPED"
         : !res.success || allTimeout || res.error
           ? "WARNING"
           : "SUCCESS";
-      emit("traceroute", st, res.error || `${res.hops?.length || 0} hops recorded`, {
+
+      let detail;
+      if (st === "SKIPPED") {
+        detail = res.error || "Traceroute unavailable in this runtime";
+      } else if (allTimeout) {
+        detail = `${res.hops.length} hops timed out (ICMP likely filtered)`;
+      } else if (res.error) {
+        detail = `${respondingCount}/${res.hops?.length || 0} responding hops (${res.error})`;
+      } else {
+        detail = `${respondingCount}/${res.hops?.length || 0} responding hops recorded`;
+      }
+
+      emit("traceroute", st, detail, {
         parent: "network_diagnostics",
-        error: st === "WARNING" ? res.error : null
+        durationMs,
+        error: null
       });
-      return res;
+      return enriched;
     })
     .catch((err) => {
-      const res = unavailable(err.message || "Traceroute failed.");
-      emit("traceroute", "FAILED", res.error, { parent: "network_diagnostics", error: res.error });
+      const durationMs = Number((performance.now() - traceStarted).toFixed(2));
+      const res = { ...unavailable(err.message || "Traceroute failed."), durationMs };
+      emit("traceroute", "FAILED", res.error, { parent: "network_diagnostics", durationMs, error: res.error });
       return res;
     });
 
   const tcpPromise = checkTcpConnection(target.address, port, 5000, { signal })
     .then((res) => {
-      const st = !res.success ? "FAILED" : res.durationMs > 200 ? "WARNING" : "SUCCESS";
-      emit("tcp", st, res.success ? `Connected in ${res.durationMs} ms` : res.error, {
+      const st = !res.success
+        ? "FAILED"
+        : res.durationMs > thresholds.tcpMs
+          ? "WARNING"
+          : "SUCCESS";
+      const detail = !res.success
+        ? res.error
+        : st === "WARNING"
+          ? `Connected in ${res.durationMs} ms (>${thresholds.tcpMs} ms threshold)`
+          : `Connected in ${res.durationMs} ms`;
+      emit("tcp", st, detail, {
         parent: "network_diagnostics",
         durationMs: res.durationMs,
         error: res.success ? null : res.error
@@ -579,11 +632,27 @@ async function runDiagnosis(inputUrl, options = {}) {
   const tlsPromise = isHttps
     ? checkTls(hostname, target.address, port, 6000, { signal })
         .then((res) => {
-          const st = !res.success ? "FAILED" : res.durationMs > 250 ? "WARNING" : "SUCCESS";
-          emit("tls", st, res.success ? `${res.protocol} in ${res.durationMs} ms` : res.error, {
+          const certExpiring = res.certificate?.expiringSoon === true;
+          const certExpired = res.certificate?.expired === true;
+          const slowTls = res.success && res.durationMs > thresholds.tlsMs;
+          const st = !res.success || certExpired
+            ? "FAILED"
+            : slowTls || certExpiring
+              ? "WARNING"
+              : "SUCCESS";
+          const detail = !res.success
+            ? `${res.errorCode || "TLS_ERROR"}: ${res.error}`
+            : certExpired
+              ? `Certificate expired (${res.certificate.validTo})`
+              : certExpiring
+                ? `${res.protocol} in ${res.durationMs} ms (cert expires in ${res.certificate.daysUntilExpiry}d)`
+                : slowTls
+                  ? `${res.protocol} in ${res.durationMs} ms (>${thresholds.tlsMs} ms threshold)`
+                  : `${res.protocol} in ${res.durationMs} ms`;
+          emit("tls", st, detail, {
             parent: "network_diagnostics",
             durationMs: res.durationMs,
-            error: res.success ? null : res.error
+            error: st === "FAILED" ? detail : null
           });
           return res;
         })
@@ -604,19 +673,37 @@ async function runDiagnosis(inputUrl, options = {}) {
   )
     .then((res) => {
       const code = res.statusCode;
+      const slowTtfb = res.ttfbMs != null && res.ttfbMs > thresholds.ttfbMs;
+      const slowTotal = res.totalDurationMs != null && res.totalDurationMs > thresholds.totalHttpMs;
       const st = code == null || code >= 500
         ? "FAILED"
-        : code >= 400 || (res.ttfbMs != null && res.ttfbMs > 500) || (res.totalDurationMs != null && res.totalDurationMs > 3000)
+        : code >= 400 || slowTtfb || slowTotal
           ? "WARNING"
           : "SUCCESS";
+
+      let detail;
+      if (code == null) {
+        detail = res.error || "No HTTP status received";
+      } else if (code >= 500) {
+        detail = `HTTP ${code} server error in ${res.totalDurationMs} ms (network connected)`;
+      } else if (code >= 400) {
+        detail = `HTTP ${code} client error in ${res.totalDurationMs} ms (network connected)`;
+      } else if (code >= 300) {
+        detail = `HTTP ${code} redirect in ${res.totalDurationMs} ms (TTFB ${res.ttfbMs ?? "—"} ms)`;
+      } else if (slowTtfb || slowTotal) {
+        detail = `HTTP ${code} in ${res.totalDurationMs} ms (slow: TTFB ${res.ttfbMs ?? "—"} ms)`;
+      } else {
+        detail = `HTTP ${code} in ${res.totalDurationMs} ms (TTFB ${res.ttfbMs ?? "—"} ms)`;
+      }
+
       emit(
         "http",
         st,
-        code != null ? `HTTP ${code} in ${res.totalDurationMs} ms (TTFB ${res.ttfbMs ?? "—"} ms)` : (res.error || "No HTTP status"),
+        detail,
         {
           parent: "network_diagnostics",
           durationMs: res.totalDurationMs,
-          error: st === "FAILED" ? res.error : null
+          error: code == null ? (res.error || "HTTP request failed") : null
         }
       );
       return res;
@@ -627,7 +714,7 @@ async function runDiagnosis(inputUrl, options = {}) {
       return res;
     });
 
-  // Branch A aggregate completion
+  // Branch A aggregate completion — explicitly enumerates why a branch is WARNING vs FAILED vs SUCCESS.
   const branchAPromise = Promise.all([
     pingPromise,
     tracePromise,
@@ -636,26 +723,47 @@ async function runDiagnosis(inputUrl, options = {}) {
     httpPromise
   ]).then(([ping, traceroute, tcp, tls, http]) => {
     const branchADuration = Number((performance.now() - branchAStarted).toFixed(2));
-    const coreFailed = tcp.success === false || http.statusCode == null || http.statusCode >= 500 || (isHttps && tls.success === false);
+    const coreFailed =
+      tcp.success === false ||
+      http.statusCode == null ||
+      http.statusCode >= 500 ||
+      (isHttps && (tls.success === false || tls.certificate?.expired === true));
     const allCoreFailed = tcp.success === false && http.statusCode == null;
-    const anyWarn =
-      (http.statusCode >= 400 && http.statusCode < 500) ||
-      ping.success === false ||
-      ping.packetLossPercent > 0 ||
-      Boolean(traceroute.error) ||
-      (http.ttfbMs != null && http.ttfbMs > 500) ||
-      (tcp.durationMs != null && tcp.durationMs > 200);
+
+    const warningReasons = [];
+    if (tcp.success === true && tcp.durationMs > thresholds.tcpMs) warningReasons.push("Slow TCP");
+    if (isHttps && tls.success === true && tls.durationMs > thresholds.tlsMs) warningReasons.push("Slow TLS");
+    if (isHttps && tls.certificate?.expiringSoon) warningReasons.push(`TLS expires in ${tls.certificate.daysUntilExpiry}d`);
+    if (http.statusCode >= 400 && http.statusCode < 500) warningReasons.push(`HTTP ${http.statusCode}`);
+    if (http.statusCode >= 500) warningReasons.push(`HTTP ${http.statusCode} server error`);
+    if (http.ttfbMs != null && http.ttfbMs > thresholds.ttfbMs) warningReasons.push("Slow TTFB");
+    if (http.totalDurationMs != null && http.totalDurationMs > thresholds.totalHttpMs) warningReasons.push("Slow HTTP");
+    if (ping.available !== false && !ping.skipped) {
+      if (ping.success === false) warningReasons.push(ping.icmpBlockedLikely ? "Ping ICMP filtered" : "Ping failed");
+      else if (ping.packetLossPercent > thresholds.packetLossPercent) warningReasons.push(`${ping.packetLossPercent}% loss`);
+      else if (ping.jitterMs != null && ping.jitterMs > thresholds.jitterMs) warningReasons.push(`Jitter ${ping.jitterMs} ms`);
+    }
+    if (traceroute.available !== false && !traceroute.skipped) {
+      const allTimeout = Array.isArray(traceroute.hops) && traceroute.hops.length > 0 && traceroute.hops.every((h) => h.timeout);
+      if (allTimeout) warningReasons.push("Trace filtered");
+      else if (traceroute.error) warningReasons.push("Trace partial");
+    }
 
     const branchAStatus = allCoreFailed
       ? "FAILED"
-      : coreFailed || anyWarn
+      : coreFailed || warningReasons.length > 0
         ? "WARNING"
         : "SUCCESS";
+
+    const baseSummary = `TCP ${tcp.success ? "OK" : "Err"} · HTTP ${http.statusCode ?? "Err"} · Ping ${ping.averageRttMs != null ? `${ping.averageRttMs} ms` : "—"}`;
+    const detail = warningReasons.length
+      ? `${baseSummary} · Notice: ${warningReasons.slice(0, 3).join(", ")}`
+      : baseSummary;
 
     emit(
       "network_diagnostics",
       branchAStatus,
-      `TCP ${tcp.success ? "OK" : "Err"} · HTTP ${http.statusCode ?? "Err"} · Ping ${ping.averageRttMs ?? "—"} ms`,
+      detail,
       {
         durationMs: branchADuration,
         error: allCoreFailed ? (tcp.error || http.error || "Network probes failed") : null

@@ -6,12 +6,13 @@ const { performance } = require("node:perf_hooks");
 
 const execFileAsync = promisify(execFile);
 
-let cachedHttp3Support = null;
+const http3CapabilityCache = new Map();
 
 async function checkCurlHttp3Capability() {
-  if (cachedHttp3Support !== null) return cachedHttp3Support;
-
   const curlBin = process.env.NED_HTTP3_CURL_PATH || (process.platform === "win32" ? "curl.exe" : "curl");
+  if (http3CapabilityCache.has(curlBin)) return http3CapabilityCache.get(curlBin);
+
+  let result;
   try {
     const { stdout } = await execFileAsync(curlBin, ["--version"], {
       timeout: 2000,
@@ -19,21 +20,24 @@ async function checkCurlHttp3Capability() {
       maxBuffer: 32 * 1024
     });
     const hasHttp3Feature = /HTTP3/i.test(stdout);
-    cachedHttp3Support = {
+    result = {
       available: hasHttp3Feature,
       curlBin,
+      skipCategory: hasHttp3Feature ? null : "runtime_missing_http3_support",
       reason: hasHttp3Feature
         ? null
         : "System curl is not compiled with HTTP/3 (nghttp3/quiche) support."
     };
   } catch {
-    cachedHttp3Support = {
+    result = {
       available: false,
       curlBin,
+      skipCategory: "curl_unavailable",
       reason: "System curl could not be queried for HTTP/3 capability."
     };
   }
-  return cachedHttp3Support;
+  http3CapabilityCache.set(curlBin, result);
+  return result;
 }
 
 function probeHttp2(url, selectedAddress, port, timeoutMs = 6000, options = {}) {
@@ -230,6 +234,7 @@ async function probeHttp3(url, selectedAddress, port, altSvcHeader, options = {}
       protocol: "HTTP/3 (QUIC)",
       available: false,
       skipped: true,
+      skipCategory: "plaintext_http",
       supported: null,
       measured: false,
       advertisedViaAltSvc: false,
@@ -246,6 +251,7 @@ async function probeHttp3(url, selectedAddress, port, altSvcHeader, options = {}
       protocol: "HTTP/3 (QUIC)",
       available: false,
       skipped: true,
+      skipCategory: cap.skipCategory,
       supported: null,
       measured: false,
       advertisedViaAltSvc,

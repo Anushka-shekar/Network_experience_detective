@@ -125,17 +125,57 @@ function createDiagnosisContext(diagnosis) {
       jitterMs: numericOrNull(metrics.jitterMs),
       packetLossPercent: numericOrNull(metrics.packetLossPercent)
     },
+    networkHealth: diagnosis.networkHealth
+      ? {
+          status: cleanText(diagnosis.networkHealth.status, 80),
+          gatewayReachable: diagnosis.networkHealth.gatewayCheck?.reachable ?? null,
+          dnsPrecheckOk: diagnosis.networkHealth.dnsConnectivity?.ok ?? null,
+          remoteDiagnosisReliable: typeof diagnosis.networkHealth.remoteDiagnosisReliable === "boolean"
+            ? diagnosis.networkHealth.remoteDiagnosisReliable
+            : null,
+          note: cleanText(diagnosis.networkHealth.note, 250)
+        }
+      : null,
     http: {
       statusCode: Number.isInteger(diagnosis.http?.statusCode)
         ? diagnosis.http.statusCode
         : Number.isInteger(metrics.httpStatus)
           ? metrics.httpStatus
           : null,
+      location: cleanText(diagnosis.http?.location, 300),
+      redirectSafe: diagnosis.http?.redirectSafety ? Boolean(diagnosis.http.redirectSafety.safe) : null,
       protocolVersion: cleanText(diagnosis.http?.protocolVersion, 30),
       responseSizeBytes: numericOrNull(diagnosis.http?.responseSizeBytes),
       errorCode: cleanText(diagnosis.http?.errorCode, 80),
       error: cleanText(diagnosis.http?.error, 300)
     },
+    dns: diagnosis.dns
+      ? {
+          success: typeof diagnosis.dns.success === "boolean" ? diagnosis.dns.success : null,
+          ipv4: Array.isArray(diagnosis.dns.ipv4) ? diagnosis.dns.ipv4.slice(0, 6) : [],
+          ipv6: Array.isArray(diagnosis.dns.ipv6) ? diagnosis.dns.ipv6.slice(0, 6) : [],
+          ttlSeconds: numericOrNull(diagnosis.dns.recordDetails?.ipv4TtlSeconds)
+        }
+      : null,
+    tls: diagnosis.tls
+      ? {
+          applicable: diagnosis.tls.applicable !== false,
+          success: typeof diagnosis.tls.success === "boolean" ? diagnosis.tls.success : null,
+          protocol: cleanText(diagnosis.tls.protocol, 60),
+          daysUntilExpiry: numericOrNull(diagnosis.tls.certificate?.daysUntilExpiry),
+          expired: typeof diagnosis.tls.certificate?.expired === "boolean" ? diagnosis.tls.certificate.expired : null,
+          expiringSoon: typeof diagnosis.tls.certificate?.expiringSoon === "boolean" ? diagnosis.tls.certificate.expiringSoon : null
+        }
+      : null,
+    ping: diagnosis.ping
+      ? {
+          probesSent: numericOrNull(diagnosis.ping.probesSent),
+          probesReceived: numericOrNull(diagnosis.ping.probesReceived),
+          minRttMs: numericOrNull(diagnosis.ping.minRttMs),
+          maxRttMs: numericOrNull(diagnosis.ping.maxRttMs),
+          icmpBlockedLikely: Boolean(diagnosis.ping.icmpBlockedLikely)
+        }
+      : null,
     cdnCache: diagnosis.http?.cdnCache
       ? {
           cdnDetected: Boolean(diagnosis.http.cdnCache.cdn?.detected),
@@ -152,7 +192,9 @@ function createDiagnosisContext(diagnosis) {
           http2TtfbMs: numericOrNull(diagnosis.protocols.http2?.ttfbMs),
           http3Advertised: Boolean(diagnosis.protocols.http3?.advertisedViaAltSvc),
           http3Measured: Boolean(diagnosis.protocols.http3?.measured),
-          http3Supported: diagnosis.protocols.http3?.supported ?? null
+          http3Supported: diagnosis.protocols.http3?.supported ?? null,
+          http3SkipCategory: cleanText(diagnosis.protocols.http3?.skipCategory, 80),
+          http3Reason: cleanText(diagnosis.protocols.http3?.reason, 250)
         }
       : null,
     coldWarmDns: diagnosis.dns?.coldWarmComparison?.available
@@ -177,6 +219,19 @@ function createDiagnosisContext(diagnosis) {
       : null,
     deterministicFindings: [...causes, ...bottlenecks].slice(0, MAX_CAUSES),
     anomalies,
+    recurringIssues: Array.isArray(diagnosis.intelligence?.recurringIssues)
+      ? diagnosis.intelligence.recurringIssues.slice(0, 6).map((item) => ({
+          issue: cleanText(item?.issue, 160),
+          occurrences: numericOrNull(item?.occurrences),
+          windowSize: numericOrNull(item?.windowSize)
+        }))
+      : [],
+    routeChanges: diagnosis.intelligence?.networkPath?.routeChanges?.compared
+      ? {
+          changed: Boolean(diagnosis.intelligence.networkPath.routeChanges.changed),
+          summary: cleanText(diagnosis.intelligence.networkPath.routeChanges.summary, 280)
+        }
+      : null,
     path: {
       destinationIp: cleanText(diagnosis.intelligence?.networkPath?.destinationIp, 80),
       destinationResponded:

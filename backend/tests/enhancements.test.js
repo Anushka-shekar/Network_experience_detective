@@ -18,7 +18,9 @@ const {
 const { parsePingOutput } = require("../services/pingService");
 const { parseTrace } = require("../services/traceRouteService");
 const { buildJsonReport, buildPdfReportBuffer } = require("../services/reportService");
-const { explainDiagnosis } = require("../services/aiService");
+const { explainDiagnosis, sanitizeDiagnosis } = require("../services/aiService");
+const { createDiagnosisContext } = require("../services/aiContextServices");
+const { probeHttp3 } = require("../services/protocolService");
 const { validateTargetUrl, isPublicIp } = require("../services/ipSafety");
 const { closeDb, saveDiagnosis } = require("../services/dbService");
 const app = require("../server");
@@ -294,4 +296,132 @@ test("security: blocks decimal/IPv6-mapped loopback, returns 403 for disallowed 
     body: "{not valid json"
   });
   assert.equal(badJsonRes.status, 400);
+});
+
+test("AI sanitization and context preserve full diagnostic evidence including TLS cert, waterfall phases, HTTP/3 skip reason, and route hops", () => {
+  const fullDiag = {
+    targetUrl: "https://example.test/api",
+    checkedAt: "2026-12-29T00:00:00.000Z",
+    networkHealth: {
+      status: "Limited connectivity",
+      hasActiveInterface: true,
+      gatewayCheck: { reachable: false },
+      dnsConnectivity: { ok: true },
+      internetConnectivity: { successfulChecks: 2, totalChecks: 2 },
+      remoteDiagnosisReliable: true,
+      note: "Gateway did not reply to ICMP."
+    },
+    dns: {
+      success: true,
+      durationMs: 25,
+      ipv4: ["93.184.216.34"],
+      ipv6: [],
+      coldWarmComparison: { available: true, coldDurationMs: 25, warmDurationMs: 4, cacheObserved: true },
+      recordDetails: { available: true, cnameChain: ["alias.example.test"], ipv4TtlSeconds: 300, ipv6TtlSeconds: null }
+    },
+    tcp: { success: true, targetPort: 443, durationMs: 30 },
+    tls: {
+      success: true,
+      applicable: true,
+      durationMs: 42,
+      tcpConnectMs: 28,
+      protocol: "TLSv1.3",
+      certificate: {
+        validTo: "2027-01-10",
+        daysUntilExpiry: 12,
+        expired: false,
+        expiringSoon: true,
+        authorized: true,
+        issuer: { O: "Example CA" }
+      }
+    },
+    http: {
+      success: true,
+      statusCode: 301,
+      location: "https://www.example.test/api",
+      redirectSafety: { safe: true, reason: null },
+      phaseTimings: { dnsMs: 25, tcpConnectMs: 30, tlsHandshakeMs: 42, serverWaitMs: 65, contentTransferMs: 5, totalMs: 142 },
+      totalDurationMs: 142,
+      ttfbMs: 137,
+      cdnCache: { cdn: { detected: true, provider: "Cloudflare", confidence: "High" }, cache: { status: "cached", label: "Cached", confidence: "High", explanation: "CF HIT" } }
+    },
+    ping: {
+      probesSent: 4,
+      probesReceived: 0,
+      minRttMs: null,
+      maxRttMs: null,
+      averageRttMs: null,
+      packetLossPercent: 100,
+      icmpBlockedLikely: true,
+      durationMs: 6012
+    },
+    traceroute: {
+      targetIp: "93.184.216.34",
+      durationMs: 5200,
+      hops: [{ hop: 1, ipAddress: "192.0.2.1", responseTimeMs: 3, timeout: false, classification: "responding", asn: "AS64496", latencySpike: false }]
+    },
+    protocols: {
+      http2: { supported: true, ttfbMs: 90, reason: null },
+      http3: { measured: false, supported: null, advertisedViaAltSvc: true, skipCategory: "runtime_missing_http3_support", reason: "System curl lacks HTTP/3" }
+    },
+    perspectiveComparison: {
+      available: true,
+      browserObserved: { online: true, browserProbe: { corsBlocked: true, durationMs: 180 } },
+      differences: [{ interpretation: "CORS restricted direct browser fetch." }]
+    },
+    intelligence: {
+      assessment: "HTTP redirect response",
+      healthScore: { available: true, score: 80, grade: "B", status: "Good" },
+      primaryBottleneck: { category: "tls_cert_expiring", issue: "TLS certificate expiring soon", severity: "Medium", evidence: "12 days left" },
+      recurringIssues: [{ issue: "TLS certificate expiring soon", occurrences: 2, windowSize: 3 }],
+      networkPath: {
+        destinationIp: "93.184.216.34",
+        destinationResponded: false,
+        respondingHopCount: 1,
+        timedOutHopCount: 0,
+        observations: [],
+        routeChanges: { compared: true, changed: true, summary: "1 new hop IP seen." }
+      },
+      bottlenecks: [],
+      anomalies: [],
+      rootCauses: [{ category: "http_redirect", issue: "HTTP redirect response", confidence: "High", observationType: "confirmed_observation", evidence: "301", alternativeExplanations: ["Normal apex redirect"] }]
+    }
+  };
+
+  const sanitized = sanitizeDiagnosis(fullDiag);
+  assert.equal(sanitized.networkHealth.gatewayReachable, false);
+  assert.equal(sanitized.dns.recordDetails.ipv4TtlSeconds, 300);
+  assert.equal(sanitized.tls.certificate.expiringSoon, true);
+  assert.equal(sanitized.http.phaseTimings.serverWaitMs, 65);
+  assert.equal(sanitized.http.redirectSafety.safe, true);
+  assert.equal(sanitized.ping.icmpBlockedLikely, true);
+  assert.equal(sanitized.traceroute.hops.length, 1);
+  assert.equal(sanitized.protocols.http3SkipCategory, "runtime_missing_http3_support");
+  assert.equal(sanitized.perspectiveComparison.browserCorsBlocked, true);
+  assert.equal(sanitized.intelligence.routeChanges.changed, true);
+  assert.equal(sanitized.intelligence.recurringIssues.length, 1);
+
+  const ctx = createDiagnosisContext(fullDiag);
+  assert.equal(ctx.networkHealth.status, "Limited connectivity");
+  assert.equal(ctx.tls.daysUntilExpiry, 12);
+  assert.equal(ctx.http.redirectSafe, true);
+  assert.equal(ctx.ping.icmpBlockedLikely, true);
+  assert.equal(ctx.protocols.http3SkipCategory, "runtime_missing_http3_support");
+  assert.equal(ctx.routeChanges.changed, true);
+  assert.equal(ctx.recurringIssues.length, 1);
+});
+
+test("HTTP/3 probe reports honest skipCategory and preserves Alt-Svc advertisement", async () => {
+  const res = await probeHttp3(
+    new URL("https://example.test/"),
+    "93.184.216.34",
+    443,
+    'h3=":443"; ma=86400'
+  );
+  assert.equal(res.advertisedViaAltSvc, true);
+  assert.equal(res.altSvcHeader, 'h3=":443"; ma=86400');
+  if (res.skipped) {
+    assert.ok(["runtime_missing_http3_support", "curl_unavailable"].includes(res.skipCategory));
+    assert.ok(res.reason.length > 0);
+  }
 });
